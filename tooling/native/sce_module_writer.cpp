@@ -707,6 +707,13 @@ Bytes write_executable(const Image &image, std::span<const Stub> stubs, const Op
                 break;
             }
         }
+        if (provider == nullptr && symbol.weak() && symbol.undefined())
+        {
+            // A weak reference that no module exports (RADV's generated entry points
+            // reference some this way). As in ELF it resolves to 0, so it stays a weak
+            // undefined symbol with no import.
+            continue;
+        }
         require(provider != nullptr, "no public SDK stub exports required symbol " + symbol.name);
         imports.push_back({symbol.name, provider, 0, 0, static_cast<std::uint32_t>(i), {}});
     }
@@ -754,6 +761,18 @@ Bytes write_executable(const Image &image, std::span<const Stub> stubs, const Op
         hash_names[import.dynamic_symbol] = nid(import.plain) + "#" +
                                             import.provider->library_name + "#" +
                                             import.provider->module_name;
+    }
+    // The weak undefined symbols with no import (see above) keep their binding, with no name
+    for (std::size_t i = 1; i < image.dynamic_symbols.size(); ++i)
+    {
+        const elf::Symbol &source = image.dynamic_symbols[i];
+        const bool imported = std::any_of(imports.begin(), imports.end(), [&](const Import &import)
+                                          { return import.dynamic_symbol == i; });
+        if (imported || !source.weak() || !source.undefined())
+            continue;
+        const std::size_t at = i * 24;
+        dynamic_symbols[at + 4] = source.info;
+        dynamic_symbols[at + 5] = source.other;
     }
     const Bytes dynamic_strings = strings.data();
     const Bytes hash = build_sysv_hash(hash_names);
