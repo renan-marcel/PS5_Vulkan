@@ -74,6 +74,9 @@ jobs:
           echo "TITLE_ID=$title_id" >> "$GITHUB_ENV"
           echo "CONTENT_VERSION=$content_version" >> "$GITHUB_ENV"
 
+      - name: Prepare pinned SDK checkout and compiler interface
+        run: bash .github/prepare-native-ci.sh
+
       - name: Lint source and metadata
         run: make lint
 
@@ -90,7 +93,7 @@ jobs:
         run: cd runtime && sha256sum -c libc.prx.sha256
 
       - name: Build compressed release image
-        run: make ffpfsc
+        run: make ffpfsc APP_STATIC_ARCHIVES=.deps/native/ps5-payload-sdk/target/lib/libps5platform.a
 
       - name: Archive directory-style application
         run: cd dist && python3 -m zipfile -c "$TITLE_ID.zip" "$TITLE_ID"

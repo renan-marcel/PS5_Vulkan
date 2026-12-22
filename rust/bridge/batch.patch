@@ -1,0 +1,33 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -49,4 +49,4 @@
+-    canvas.text(120, 90, "PS5 DIAGNOSTIC HARNESS", 10, Color::white);
++    canvas.text(120, 90, "RUST VULKAN RUNNER", 10, Color::white);
+     canvas.text(120, 245, rust_ok ? "RUST OK" : "RUST CHECK LOG", 5, Color::white);
+-    canvas.text(690, 245, vulkan_ok ? "RUST VULKAN OK" : "VULKAN CHECK LOG", 5,
++    canvas.text(690, 245, vulkan_ok ? "BATCH OK" : "VULKAN CHECK LOG", 5,
+                 vulkan_ok ? Color::cyan : Color::magenta);
+@@ -66,8 +66,11 @@
+-    canvas.circle(370, 665, 130, Color::cyan);
+-    canvas.rectangle(840, 535, 240, 240, Color::yellow);
+-    canvas.triangle(1550, 520, 170, 285, Color::magenta);
+-
+-    canvas.text(250, 830, "CIRCLE", 5, Color::white);
+-    canvas.text(870, 830, "SQUARE", 5, Color::white);
+-    canvas.text(1420, 830, "TRIANGLE", 5, Color::white);
++    const unsigned counts[]{radv_init::passed, radv_init::failed, radv_init::skipped};
++    const char *labels[]{"PASS", "FAIL", "SKIP"};
++    for (int i = 0; i < 3; ++i) {
++        char value[16]{};
++        std::snprintf(value, sizeof(value), "%u", counts[i]);
++        const int x = 120 + i * 590;
++        canvas.text(x + 100, 530, labels[i], 7, Color::white);
++        canvas.text(x + 110, 670, value, 15,
++                    i == 0 ? Color::cyan : i == 1 ? Color::magenta : Color::yellow);
++    }
+ }
+@@ -82,3 +85,3 @@
+     auto *log = std::fopen("/app0/vulkan-init.txt", "w");
+-    vulkan_ok = radv_init::run(vk_icdGetInstanceProcAddr, log, gpu);
++    vulkan_ok = rust_ok && log && radv_init::run(vk_icdGetInstanceProcAddr, log, gpu);
+     radv_init::record(log, "result=%s", vulkan_ok ? "OK" : "Falha");

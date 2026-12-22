@@ -1,0 +1,178 @@
+# Registro da sonda Rust
+
+## 2026-12-22 — P0 e PR A
+
+Base local 7ee1ab0 com dois commits de documentação após 7f492b4.
+Código verificado em 21c99c2. A frente CTS do plano ativo ficou fora da sessão.
+Mesa 1ba9874f, PayloadSDK C b83202be (v0.42) e tag Rust v1.1.0 f101d686
+foram confirmados. A tag Rust é referência, sem ligação ao SDK v0.45.
+Rust 1.91.1 usa LLVM interno 21.1.2. Clang e ferramentas LLVM externas 19
+ligaram o teste Linux e inspecionaram a biblioteca FreeBSD.
+
+| Caso | Ambiente | Estado | Observação |
+| --- | --- | --- | --- |
+| VKR-001 | Host | OK | Resolução locked sem dependências externas |
+| VKR-002 | Host | OK | Incremento modular com dois valores |
+| VKR-003 | Alvo | OK | 300 objetos FreeBSD x86-64, dois exports esperados e filtro de símbolos aprovado |
+| VKR-004 | Host | OK | 41 retorna 42 e UINT32_MAX retorna 0 |
+| VKR-005 | Host | OK | callback único com 17 retorna 0xa55a0011 |
+
+Casos VKR — OK 5, Falha 0, Pulado 0, Sem suporte 0, Bloqueado 0.
+Os testes iniciaram com função e símbolos ausentes. As regressões de ligação,
+retorno e duplicação foram detectadas. fmt, Clippy, cargo doc e actionlint 1.7.9
+passaram. Execução remota do workflow ficou fora da sessão.
+
+## Controle C
+
+A sequência do checklist foi retomada após falhas independentes. Sem Cargo,
+make doctor e make deps passaram. O build RADV debug passou após instalar
+compiler-rt 19 para o título. O hash da biblioteca confere com PROVENANCE.txt.
+O inspetor do PPSA99014 retornou zero erros estáticos.
+
+| Verificação | Estado | Evidência |
+| --- | --- | --- |
+| make test | Falha | 3 testes C++ passaram. Dos 32 testes Python, 26 passaram, 5 foram pulados e 1 exige .deps/native/psbc/include/psbc_compile.h. make deps não instala o header de build-psbc-ps5.sh |
+| make | Falha | app_crt.o requer ps5_fp_ieee. O símbolo existe em libps5platform.a do pin C e o link padrão não o resolve |
+| make ci | Falha | Lint exige copyright em tooling/gpu-broker/pw_display_overlay.h, inalterado na base |
+| RADV debug e inspeção | OK | Biblioteca e título C isolados |
+| PS5 | Bloqueado | Aguardando execução física manual do controle C |
+
+As falhas de make e make test ocorreram antes de Rust e se repetiram no clone
+com o PR A. Nenhum script nativo foi modificado. A integração Rust no título
+e qualquer conclusão sobre execução Rust no PS5 ficam fora deste registro.
+
+## Evidências sob output/vulkan-rust
+
+- `7ee1ab0/radv/debug/20261222-042707` contém reports/P0.txt, logs, hashes e artifacts/PPSA99014.
+- `21c99c2/native/host/20261222-043546` contém a ida e volta, o mapa de ligação, os negativos e quatro relatórios.
+- `21c99c2/native/release/20261222-043548` contém a staticlib, os cabeçalhos ELF, símbolos e VKR-003.
+
+O eboot.bin do controle tem SHA-256
+`5f0e9f90291e960973990795932bedc8597ead193b78c0644d689e01ff161299`.
+Registrar o resultado físico associado a esse hash.
+
+## 2026-12-22 — C++ e Rust no console
+
+O usuário confirmou o funcionamento do controle C++ PPSA99999 da base 7ee1ab0.
+A opção APP_STATIC_ARCHIVES com libps5platform.a do SDK C fixado resolveu a
+referência ps5_fp_ieee sem alterar a receita. O make sem esse argumento segue
+com a limitação descrita acima.
+
+A [variante PPSA99026](CPP_RUST_PROBE.md) de 12ffd72 preservou a interface e o CRT.
+Host OK para a ida e volta C++ e o teste de falha de abertura do relatório.
+Alvo OK com os dois símbolos Rust e o callback no ELF, zero erros estáticos.
+Somente eboot.bin e sce_sys/param.json diferiram do controle. Após duas retomadas
+do FTP, a releitura dos 571 arquivos confirmou todos os hashes.
+
+PS5 OK para a inicialização e a chamada C++ → Rust → C++. O PS5Debug identificou
+PPSA99026 em primeiro plano, PID 153. O usuário confirmou a abertura da interface.
+O arquivo do console coincidiu com o do host, com 41 → 42 e um callback 42 → 43.
+Não foram avaliados encerramento, comandos Vulkan em Rust nem integração RADV.
+
+Evidências em output/vulkan-rust/12ffd72/native, com host/20261222-052759
+e release/20261222-052801. Este último contém reports/ps5-rust-probe.txt,
+reports/ps5-run.txt, logs/verify e SHA256SUMS. SHA-256 do eboot.bin
+`aa74c92d41d4a7d28e2277b431c977d54c4524d09389959b38b9c624537dbc0f`.
+
+## 2026-12-22 — RADV ligado sem chamadas Vulkan
+
+[PS5 Vulkan Rust RADV Link](RUST_RADV_LINK.md), PPSA99027, código e38b490.
+Host OK para a suíte Rust e a ida e volta C++. Alvo OK para RADV debug
+1ba9874f com SDK C b83202be e Rust release. A ligação exigiu os stubs AGC
+da receita RADV. O ELF preliminar não tinha entradas RADV. O ELF final
+continha o ICD, radv_CreateInstance, radv_CreateDevice, radv_CmdDraw e as
+funções da sonda. A inspeção retornou zero erros estáticos. A releitura FTP
+confirmou os 571 arquivos após duas retomadas. Os controles ficaram intactos.
+
+PS5 OK para inicialização. PS5Debug identificou PID 155 em primeiro plano.
+A sonda gravou 41 → 42 → 43 com um callback, idêntico ao host. Os diagnósticos
+retornaram, o servidor HTTP ficou pronto e o serviço executou após o primeiro
+flip. O usuário confirmou a interface aberta e funcionando. Esta execução
+não testou a inicialização Vulkan, renderização RADV ou encerramento.
+
+Evidências em output/vulkan-rust/e38b490/radv/debug/20261222-054441,
+incluindo reports/ps5debug.json, reports/rust-probe.txt, reports/rust-radv.txt,
+logs/link.map e SHA256SUMS. SHA-256 do eboot.bin
+`2f0f053f0efc716147b2a7b750d04c5beaf32497f2146988a7876df47f8b3022`.
+
+## 2026-12-22 — Inicialização Vulkan em C++ no PS5
+
+[PS5 Vulkan Rust Init](RUST_RADV_INIT.md), PPSA99028, código 680ea08.
+Host OK nos sete cenários simulados, incluindo falha de instância, ausência
+de GPU, função ausente, fila gráfica indisponível, erro de dispositivo, fila
+nula e sucesso. Alvo OK com os headers do Mesa 1ba9874f e SDK C b83202be.
+A inspeção do FSELF retornou zero erros estáticos. Um arquivo exigiu nova
+tentativa no FTP. Os 571 arquivos tiveram SHA-256 confirmado na releitura.
+
+PS5 OK. O PS5Debug identificou o PID 156 e o usuário confirmou a interface.
+A sonda Rust registrou 41 → 42 → 43 com um callback. Em C++, vkCreateInstance,
+vkEnumeratePhysicalDevices e vkCreateDevice retornaram VK_SUCCESS.
+A GPU reportou PlayStation 5 GPU (RADV NAVI21), API 1.4.354. Das duas
+famílias de filas, a família 0 forneceu a fila gráfica 0 válida.
+vkDestroyDevice e vkDestroyInstance retornaram antes dos diagnósticos.
+HTTP ficou pronto e a aplicação chegou ao laço de serviço após o flip inicial.
+A renderização continua por CPU. Sem comandos submetidos a Vulkan nesta etapa.
+
+Evidências em output/vulkan-rust/680ea08/radv/debug/20261222-055229,
+incluindo reports/vulkan-init.txt, reports/rust-probe.txt, reports/rust-radv.txt,
+reports/ps5debug.json e logs/host-init.txt. SHA-256 do eboot.bin
+`c236787f5463e13f2df1587f6729206219e9361006b74f93ad24230004ab1b6f`.
+
+## 2026-12-22 — Primeiras consultas Vulkan em Rust no PS5
+
+[PS5 Vulkan Rust Query](RUST_VULKAN_QUERY.md), PPSA99029, código e5902c1.
+Host OK nos oito cenários da comparação Rust/C++ e sete de inicialização
+integrada. Alvo OK com as funções ps5vk_layout, ps5vk_properties e
+ps5vk_families no ELF, 301 objetos FreeBSD x86-64 na staticlib e zero erros
+estáticos no título. Releitura dos 571 arquivos por FTP com SHA-256 confirmado.
+
+PS5 OK. O PS5Debug identificou PID 157. O Rust chamou as duas funções
+Vulkan pelo ICD após validar o layout com C++. Tamanho/alinhamento em bytes
+de 824/8 para propriedades e 24/4 para famílias. Os campos comparados
+coincidiram em PlayStation 5 GPU (RADV NAVI21), API 1.4.354. A família 0
+tinha uma fila, flags 0xf, e a família 1 tinha quatro filas, flags 0xe.
+O C++ obteve a fila gráfica e destruiu o dispositivo e a instância.
+A interface chegou ao laço de serviço. Nenhuma submissão de comandos Vulkan.
+
+Evidências em output/vulkan-rust/e5902c1/radv/debug/20261222-055921,
+incluindo reports/vulkan-init.txt, reports/rust-probe.txt, reports/rust-radv.txt,
+reports/ps5debug.json, logs/host-query.txt e logs/host-integrated.txt.
+SHA-256 do eboot.bin
+`edecdc538073cd24416d6851d48dc2a93eec2b03e91b8c862cad2a8602fc4ffa`.
+
+## 2026-12-22 — Primeira transferência Vulkan controlada por Rust
+
+[PS5 Vulkan Rust Fill](RUST_VULKAN_FILL.md), PPSA99030, código 7bde880.
+Host OK na simulação de falhas e no monitor. Alvo OK na inspeção.
+PS5 OK com 4096 bytes verificados após submissão e fence, PID 158.
+A interface segue em CPU. Evidências em
+output/vulkan-rust/7bde880/radv/debug/20261222-062208.
+
+## 2026-12-22 — Controle C++ e tamanho mínimo no PS5
+
+[PS5 Vulkan Rust Compare](RUST_VULKAN_COMPARE.md), PPSA99031, código 499fe39.
+Host OK com 20 falhas injetadas por caminho e sete testes do monitor.
+Alvo OK na inspeção. No PS5, PID 160, quatro submissões concluídas e
+leituras iguais para 4 e 4096 bytes. Evidências em
+output/vulkan-rust/499fe39/radv/debug/20261222-062946.
+
+## 2026-12-22 — Runner com fila e triângulo fora da tela
+
+[PS5 Vulkan Rust Runner](RUST_VULKAN_RUNNER.md), PPSA99032, código 79adecd.
+Host e PS5 passaram nos dez casos de buffers, limpezas e triângulos.
+As leituras de imagem coincidiram integralmente. Alvo com zero erros estáticos.
+A fila ampliada de 32 casos foi validada apenas no host.
+
+## 2026-12-22 — Runner com 256 casos
+
+[PS5 Vulkan Rust Runner 256](RUST_VULKAN_RUNNER_256.md), PPSA99033, código 110e67e.
+Host com 256 casos e 384 leituras validadas. Alvo com zero erros estáticos.
+FTP com 572 arquivos verificados. PS5 com 256 aprovações em 256 casos.
+As 384 leituras coincidiram com o lavapipe e a referência Python.
+
+## 2026-12-22 — Apresentação em duas swapchains
+
+[PS5 Vulkan Rust Present](RUST_VULKAN_PRESENT.md), PPSA99034, código 5a32b51.
+Host com 600 quadros e 1800 amostras em superfície virtual. Alvo com zero erros estáticos.
+PS5, PID 169, 600 quadros em 10009 ms, 1800 amostras corretas e uma
+recriação em 1080p FIFO. Timeout e indisponibilidade simulados no host.

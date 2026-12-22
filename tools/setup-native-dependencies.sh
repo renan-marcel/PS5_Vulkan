@@ -18,14 +18,14 @@ zlib_version="1.3.2"
 zlib_source="$zlib_directory/zlib-$zlib_version"
 zlib_archive="$zlib_directory/zlib-$zlib_version.tar.gz"
 zlib_stamp="$zlib_root/.source-version"
-# The payload SDK is my fork, ../PS5_PayloadSDK: the upstream v0.42 release with
+# The payload SDK is renan-marcel's fork, ../PS5_PayloadSDK: the upstream v0.42 release with
 # the PS5 platform layer (libps5platform.a, include/ps5platform) and the
 # console's machine-context layout installed over it (platform/README.md
 # there). The pinned revision is exported with git archive, so a build never
 # depends on the fork's working tree, and the SDK directory records it.
 sdk_fork="${PS5_PAYLOAD_SDK_FORK:-$root/../PS5_PayloadSDK}"
-sdk_revision=b83202be73e930050e00de0f1b4d9ec46c0391bf
-zlib_url="https://zlib.net/fossils/zlib-$zlib_version.tar.gz"
+sdk_revision=88d6e41ec7ee7e76d871ff14cd78b5cc4c8e5989
+zlib_url="https://github.com/madler/zlib/releases/download/v$zlib_version/zlib-$zlib_version.tar.gz"
 zlib_hash="bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
 skip_sdk=false
 
@@ -89,8 +89,21 @@ if [[ -z $zlib_library || ! -f $zlib_root/usr/include/zlib.h ||
         rm -f -- "$zlib_archive"
     fi
     if [[ ! -f $zlib_archive ]]; then
-        wget -q "$zlib_url" -O "$zlib_archive.download"
-        mv "$zlib_archive.download" "$zlib_archive"
+        for attempt in 1 2 3; do
+            rm -f -- "$zlib_archive.download"
+            if wget -q --tries=3 --waitretry=2 "$zlib_url" -O "$zlib_archive.download" &&
+                printf '%s  %s\n' "$zlib_hash" "$zlib_archive.download" |
+                    sha256sum --check --strict >/dev/null 2>&1; then
+                mv "$zlib_archive.download" "$zlib_archive"
+                break
+            fi
+            rm -f -- "$zlib_archive.download"
+            if ((attempt == 3)); then
+                echo "failed to download the pinned zlib $zlib_version archive" >&2
+                exit 1
+            fi
+            sleep "$attempt"
+        done
     fi
     printf '%s  %s\n' "$zlib_hash" "$zlib_archive" | sha256sum --check --strict >/dev/null
     rm -rf -- "$zlib_source" "$zlib_root"

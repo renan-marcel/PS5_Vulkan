@@ -1,0 +1,109 @@
+# PS5 Vulkan Rust Runner 256
+
+PPSA99033, código 110e67e. Executa até 256 casos sequenciais por abertura.
+O [runner de 32 casos](RUST_VULKAN_RUNNER.md) mantém seu ID PPSA99032,
+sua ABI de fila e o modo -RustBatch. A nova opção é -RustBatch256.
+
+## Bateria padrão
+
+| IDs | Comando | O que é comparado |
+| --- | --- | --- |
+| 1–64 | buffer | 4 bytes a 1 MiB, incluindo tamanhos próximos de potências de dois. Cópia no offset 4. |
+| 65–96 | clear | Cor uniforme RGBA8, 64 × 64. |
+| 97–128 | triangle | Triângulo vermelho sobre fundos diferentes, 64 × 64. |
+| 129–160 | indexed | Triângulo de cor uniforme sobre preto, 32 × 128. |
+| 161–192 | texture | Quatro quadrantes de uma textura 2 × 2 ampliada para 128 × 32 com filtro nearest. |
+| 193–256 | compute | De 1 a 64 grupos de 64 invocações, com dois despachos por submissão. |
+
+Cada caso tem uma submissão de controle C++ e outra conduzida por Rust.
+O Rust interpreta a fila e compara os resultados da segunda leitura. O
+adaptador C++ compartilhado monta estruturas Vulkan, cria pipelines, grava
+comandos e libera os recursos. O teste verifica o caminho integrado em
+RADV debug. A tela continua em CPU e apresenta o resumo final da bateria.
+
+## Critérios
+
+- VKR-031–060. Regressão de buffers e imagens. As coordenadas usam o
+  centro do pixel, sem tolerância de canal. O triângulo satisfaz
+  (x + 0,5) / (largura / 2) + (y + 0,5) / altura < 1.
+- VKR-061–065. O desenho indexado lê vértices no offset 32 e índices
+  de 16 bits no offset 96 em ordem não sequencial. A cor vem de um
+  uniforme de 16 bytes no offset 256.
+- VKR-066–070. A cópia de uma textura começa no offset 256. Uma barreira
+  ordena a escrita por transferência antes da leitura no fragment shader.
+  Um descritor combina a imagem e o sampler. Os quadrantes preservam a
+  cor base ou invertem um dos canais R, G e B.
+- VKR-071–075. O descritor de armazenamento começa no offset 256. O primeiro
+  despacho grava 3i + 7. Depois de uma barreira de computação, o segundo
+  lê a mesma palavra, aplica XOR com 0x5a39c7e1 e soma i. O restante das
+  4096 palavras e as guardas de 256 bytes antes e depois mantêm 0xa5a5a5a5.
+  A verificação de guardas ocorre antes da comparação das palavras úteis.
+
+Os arquivos .rgba e .words têm 16384 bytes. O host verifica as leituras
+com uma referência Python independente. A fila não inclui casos AGC
+marcados como falhos. A espera de cinco segundos permanece por submissão.
+Uma falha na espera retém recursos e impede submissões posteriores.
+Falhas parciais são exercitadas no host por callbacks simulados.
+
+## Reprodução e seleção
+
+Na raiz do repositório, com Docker Desktop Linux x86-64 e o RADV fixado,
+execute em PowerShell.
+
+```powershell
+./tools/rust-radv.ps1 -RustBatch256 -RadvArtifacts ../output/vulkan-rust/7ee1ab0/radv/debug/20261222-042707/artifacts
+```
+
+O build gera a fila por tools/rust_queue.py, valida os novos shaders com
+spirv-val e executa a bateria em lavapipe. O arquivo instalado é
+rust-queue.txt. A fila aceita até 8192 bytes ASCII e 256 linhas úteis.
+Para repetir só alguns casos, use um arquivo como o seguinte.
+
+```text
+buffer 4096
+clear 123456ff
+triangle 0000ffff
+indexed ff8000ff
+texture 234567ff
+compute 64
+```
+
+Use RRGGBBAA. O fundo de triangle não pode ser vermelho opaco e a cor
+de indexed não pode ser preto opaco. A entrada compute é decimal de 1 a 64.
+A fila inválida é rejeitada por inteiro. Com o runner fechado e PS5_HOST
+configurado, envie somente a fila escolhida. Para voltar aos 256 casos,
+envie a fila do pacote.
+
+```powershell
+$build = '../output/vulkan-rust/110e67e/radv/debug/20261222-064818'
+python tools/rust_batch.py $build --queue "$build/artifacts/PPSA99033/rust-queue.txt"
+```
+
+Abra o título uma vez. O monitor opcional
+`python tools/radv_monitor.py --seconds 180` acompanha o progresso.
+Após o resumo, execute `python tools/rust_batch.py $build` para coletar
+os resultados em outro diretório datado. O coletor verifica o ID de
+build, a ordem e o estado dos casos e compara cada leitura com Python.
+Confira o PID para distinguir execuções sucessivas da mesma fila.
+
+## Evidência de 2026-12-22
+
+Build em C:/Dev/output/vulkan-rust/110e67e/radv/debug/20261222-064818.
+Host com 256 casos em lavapipe e 384 leituras verificadas. O FSELF teve
+zero erros estáticos. SHA-256 de eboot.bin
+`610762f5faa1cd65d7d5deb438731fb2751332da3f9cb0b1e70d5ceb5abf4f8d`.
+
+PS5 aprovado. Os 572 arquivos instalados foram conferidos por SHA-256.
+O log identifica PPSA99033, build 110e67e, RADV NAVI21 e API 1.4.354.
+Os 256 casos passaram sem falhas ou omissões, com 512 submissões e 512
+esperas concluídas. As 384 leituras de imagens e computação coincidiram
+byte a byte com o lavapipe e com a referência Python. O log confirma
+a destruição do dispositivo e da instância e a entrada no laço após o
+primeiro flip. O usuário confirmou o resumo na tela. Na coleta, o PS5Debug
+já indicava PID 0, sem aplicação em primeiro plano. Não há PID da execução.
+
+Consulte reports/ps5-batch, logs/ps5-check.log e EVIDENCE.sha256 no
+diretório do build. A coleta original está na pasta irmã 20261222-065509-682139.
+Os resultados cobrem os cenários descritos de VKR-031 a VKR-075.
+Falhas parciais e timeout foram simulados no host. A bateria não avalia
+conformidade Vulkan.

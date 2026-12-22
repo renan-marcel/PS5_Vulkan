@@ -1,0 +1,56 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -49,5 +49,5 @@
+     canvas.text(120, 90, "PS5 DIAGNOSTIC HARNESS", 10, Color::white);
+     canvas.text(120, 245, rust_ok ? "RUST OK" : "RUST CHECK LOG", 5, Color::white);
+-    canvas.text(690, 245, vulkan_ok ? "VULKAN INIT OK" : "VULKAN INIT FAILED", 5,
++    canvas.text(690, 245, vulkan_ok ? "RUST VULKAN OK" : "VULKAN CHECK LOG", 5,
+                 vulkan_ok ? Color::cyan : Color::magenta);
+     if (gpu.version) {
+--- a/sce_sys/param.json
++++ b/sce_sys/param.json
+@@ -8,7 +8,7 @@
+   "attribute2": 0,
+   "attribute3": 0,
+-  "conceptId": "99028",
++  "conceptId": "99029",
+   "contentBadgeType": 1,
+-  "contentId": "UP9000-PPSA99028_00-PS5VKRUST0000003",
++  "contentId": "UP9000-PPSA99029_00-PS5VKRUST0000004",
+   "contentVersion": "01.000.000",
+   "downloadDataSize": 256,
+@@ -23,5 +23,5 @@
+     "defaultLanguage": "en-US",
+     "en-US": {
+-      "titleName": "PS5 Vulkan Rust Init"
++      "titleName": "PS5 Vulkan Rust Query"
+     }
+   },
+@@ -34,5 +34,5 @@
+   "requiredSystemSoftwareVersion": "0x0000000000000000",
+   "sdkVersion": "0x0000000000000000",
+-  "titleId": "PPSA99028",
++  "titleId": "PPSA99029",
+   "versionFileUri": ""
+ }
+--- a/rust/bridge/radv-init.hpp
++++ b/rust/bridge/radv-init.hpp
+@@ -9,4 +9,5 @@
+ #include <cstdio>
+ #include <cstdlib>
++#include "rust-query.hpp"
+
+ namespace radv_init
+@@ -87,5 +88,12 @@
+         }
+     }
++    record(log, "begin Rust Vulkan ABI and query");
++    const bool matches = rust_query::check(log, physical, vkGetPhysicalDeviceProperties,
++                                           vkGetPhysicalDeviceQueueFamilyProperties,
++                                           props, families, count);
+     std::free(families);
++    record(log, "end Rust Vulkan ABI and query match=%d", int(matches));
++    if (!matches)
++        return false;
+     record(log, "end vkGetPhysicalDeviceQueueFamilyProperties written=%u", count);
+     if (summary.family == UINT32_MAX) {

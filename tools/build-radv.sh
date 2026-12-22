@@ -26,7 +26,10 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 mesa_fork="${PS5_MESA_FORK:-$root/../PS5_Mesa}"
-mesa_revision=${PS5_MESA_REVISION:-1ba9874f478657ccf6da72ce55f0260164cc0bd0}
+# The revision is in renan-marcel/PS5_Mesa: the Mesa fork above plus the HDR10 VideoOut WSI
+# (wsi_videoout_set_hdr10; branch mgs-hdr10, merged into its main by PR #1), at the commit mgs-snakes was tested
+# with on the console. The clone at PS5_MESA_FORK needs that fork's commits (git fetch from it).
+mesa_revision=${PS5_MESA_REVISION:-1c38fdd3df432de57b0f8874c2209edc4eac7d08}
 variant=${1:-debug}
 sdk="$root/.deps/native/ps5-payload-sdk"
 source_tree="$root/.deps/work/radv-src"

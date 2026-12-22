@@ -1,0 +1,53 @@
+--- a/radv/radv_smoke.c
++++ b/radv/radv_smoke.c
+@@ -31,2 +31,3 @@
+ #include "radv_smoke_shaders.h"
++#include "display-modes/enumerate.h"
+
+@@ -2386,10 +2387,11 @@
+       return;
+-   VkDisplayModePropertiesKHR modes[2];
+-   count = 2;
+-   result = vkGetDisplayModePropertiesKHR(c->physical, display.display, &count, modes);
++   VkDisplayModePropertiesKHR first_mode;
++   result = read_display_modes(vkGetDisplayModePropertiesKHR, c->physical, display.display,
++                               &count, &first_mode);
++   report("display: mode query result %d, count %u", (int)result, count);
+    check(result == VK_SUCCESS && count >= 1, "display: its modes");
+-   if (count == 0)
++   if (result != VK_SUCCESS || !count)
+       return;
+    report("display: %s, %u mode(s), the first at %.3f Hz", display.displayName, count,
+-          modes[0].parameters.refreshRate / 1000.0);
++          first_mode.parameters.refreshRate / 1000.0);
+
+@@ -2397,3 +2399,3 @@
+       .sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR,
+-      .displayMode = modes[0].displayMode,
++      .displayMode = first_mode.displayMode,
+       .transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+@@ -2443,3 +2445,3 @@
+       const double seconds = (now_ns() - start) / 1e9;
+-      const double expected = paced * 1000.0 / modes[0].parameters.refreshRate;
++      const double expected = paced * 1000.0 / first_mode.parameters.refreshRate;
+       check(presented == frames, "display: 60 frames acquired, cleared and presented");
+--- a/sce_sys/param-radv.json
++++ b/sce_sys/param-radv.json
+@@ -9,5 +9,5 @@
+   "attribute3": 0,
+-  "conceptId": "99014",
++  "conceptId": "99024",
+   "contentBadgeType": 1,
+-  "contentId": "UP9000-PPSA99014_00-PS5VKRADV0000001",
++  "contentId": "UP9000-PPSA99024_00-PS5VKRADV0000001",
+   "contentVersion": "01.000.000",
+@@ -24,3 +24,3 @@
+     "en-US": {
+-      "titleName": "PS5 Vulkan RADV"
++      "titleName": "PS5 Vulkan RADV Modes"
+     }
+@@ -35,3 +35,3 @@
+   "sdkVersion": "0x0000000000000000",
+-  "titleId": "PPSA99014",
++  "titleId": "PPSA99024",
+   "versionFileUri": ""

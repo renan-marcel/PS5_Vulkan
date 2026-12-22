@@ -1,0 +1,80 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -13,4 +13,8 @@
+ #include "web_server.hpp"
+ #include "../rust/bridge/title.hpp"
++#include "../rust/bridge/radv-init.hpp"
++
++extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vk_icdGetInstanceProcAddr(VkInstance, const char *);
+
+ #include <array>
+@@ -21,4 +25,7 @@
+ {
+ std::array<char, 48> banner{};
++radv_init::Summary gpu{};
++bool vulkan_ok = false;
++bool rust_ok = false;
+
+ void stage(const char *name, bool first = false) noexcept
+@@ -41,5 +48,18 @@
+
+     canvas.text(120, 90, "PS5 DIAGNOSTIC HARNESS", 10, Color::white);
+-    canvas.text(120, 245, "SYSTEM + AGC PROBES", 6, Color::white);
++    canvas.text(120, 245, rust_ok ? "RUST OK" : "RUST CHECK LOG", 5, Color::white);
++    canvas.text(690, 245, vulkan_ok ? "VULKAN INIT OK" : "VULKAN INIT FAILED", 5,
++                vulkan_ok ? Color::cyan : Color::magenta);
++    if (gpu.version) {
++        char details[96]{};
++        std::snprintf(details, sizeof(details), "RADV  VULKAN %u.%u.%u  %.44s",
++                      VK_API_VERSION_MAJOR(gpu.version), VK_API_VERSION_MINOR(gpu.version),
++                      VK_API_VERSION_PATCH(gpu.version), gpu.gpu);
++        for (char &c : details) {
++            if (c >= 'a' && c <= 'z')
++                c -= 'a' - 'A';
++        }
++        canvas.text(120, 950, details, 4, Color::white);
++    }
+     canvas.text(120, 315, banner.data(), 5, Color::cyan);
+
+@@ -57,5 +77,13 @@
+ {
+     stage("main entered", true);
+-    stage(run_rust_probe("/app0/rust-probe.txt") ? "rust OK" : "rust or report failed");
++    rust_ok = run_rust_probe("/app0/rust-probe.txt");
++    stage(rust_ok ? "rust OK" : "rust or report failed");
++    stage("Vulkan init begin");
++    auto *log = std::fopen("/app0/vulkan-init.txt", "w");
++    vulkan_ok = radv_init::run(vk_icdGetInstanceProcAddr, log, gpu);
++    radv_init::record(log, "result=%s", vulkan_ok ? "OK" : "Falha");
++    if (!log || std::fclose(log) != 0)
++        stage("Vulkan log unavailable");
++    stage(vulkan_ok ? "Vulkan init OK" : "Vulkan init failed");
+     stage("diagnostics begin");
+ #if defined(AGC_DRIVER_CANARY)
+--- a/sce_sys/param.json
++++ b/sce_sys/param.json
+@@ -8,7 +8,7 @@
+   "attribute2": 0,
+   "attribute3": 0,
+-  "conceptId": "99027",
++  "conceptId": "99028",
+   "contentBadgeType": 1,
+-  "contentId": "UP9000-PPSA99027_00-PS5VKRUST0000002",
++  "contentId": "UP9000-PPSA99028_00-PS5VKRUST0000003",
+   "contentVersion": "01.000.000",
+   "downloadDataSize": 256,
+@@ -23,5 +23,5 @@
+     "defaultLanguage": "en-US",
+     "en-US": {
+-      "titleName": "PS5 Vulkan Rust RADV Link"
++      "titleName": "PS5 Vulkan Rust Init"
+     }
+   },
+@@ -34,5 +34,5 @@
+   "requiredSystemSoftwareVersion": "0x0000000000000000",
+   "sdkVersion": "0x0000000000000000",
+-  "titleId": "PPSA99027",
++  "titleId": "PPSA99028",
+   "versionFileUri": ""
+ }

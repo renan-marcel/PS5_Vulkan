@@ -6088,7 +6088,9 @@ void run_module_load_probe(const TestContext &test, TestOutcome &outcome) noexce
     // really serves.
     const auto state_path = [&log](const char *path)
     {
-        struct stat status{};
+        struct stat status
+        {
+        };
         char detail[192]{};
         const int stated = stat(path, &status);
         if (stated == 0)
@@ -24922,7 +24924,9 @@ void run_vulkan_compute(const TestContext &test, TestOutcome &outcome, bool imag
             (void)detail;
         },
     };
-    struct ps5vk_compute_input input{};
+    struct ps5vk_compute_input input
+    {
+    };
     input.get_instance_proc_addr = vk_icdGetInstanceProcAddr;
     input.spirv = words;
     input.spirv_bytes = spirv_size;
@@ -24940,7 +24944,9 @@ void run_vulkan_compute(const TestContext &test, TestOutcome &outcome, bool imag
     bool passed = true;
     for (unsigned frame = 0; frame < (images ? 1u : 2u); frame++)
     {
-        struct ps5vk_compute program{};
+        struct ps5vk_compute program
+        {
+        };
         struct ps5vk_compute_input run = input;
         run.indirect = frame == 1;
         const bool ran = ps5vk_compute_run(&run, &program);
@@ -25014,7 +25020,9 @@ void run_vulkan_subgroup_dispatch(const TestContext &test, TestOutcome &outcome)
         outcome.passed = false;
         return;
     }
-    struct ps5vk_compute_input input{};
+    struct ps5vk_compute_input input
+    {
+    };
     input.get_instance_proc_addr = vk_icdGetInstanceProcAddr;
     input.spirv = reinterpret_cast<const std::uint32_t *>(g_spirv.data());
     input.spirv_bytes = spirv_size;
@@ -25028,7 +25036,9 @@ void run_vulkan_subgroup_dispatch(const TestContext &test, TestOutcome &outcome)
     std::uint32_t first_failure = 0;
     for (unsigned round = 0; round < kRepeats; ++round)
     {
-        struct ps5vk_compute program{};
+        struct ps5vk_compute program
+        {
+        };
         struct ps5vk_compute_input run = input;
         run.indirect = (round & 1u) != 0;
         if (ps5vk_compute_run(&run, &program))

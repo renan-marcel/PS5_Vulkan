@@ -1,0 +1,165 @@
+# Copyright (C) 2026 Mihawk-99
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Rust probe
+on:
+  push:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-*.yml'
+      - 'tools/rust-*'
+      - 'docker/rust-test/**'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-*.yml'
+      - 'tools/rust-*'
+      - 'docker/rust-test/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  OUTPUT_ROOT: ${{ github.workspace }}/output
+
+jobs:
+  host-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report prerequisites
+        run: |
+          echo "${{ github.job }} started" >> "$GITHUB_STEP_SUMMARY"
+          for tool in git rustup clang; do
+            command -v "$tool" || { echo "Bloqueado - $tool" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned toolchain
+        working-directory: rust
+        run: |
+          rustc -V || { echo "Bloqueado - rustup" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "short=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            output/cargo-target
+          key: cargo-x86_64-unknown-linux-gnu-host-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+      - run: bash tools/rust-test.sh host
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vulkan-rust-${{ env.short }}-native-host
+          path: output/*/native/host/
+          if-no-files-found: error
+
+  cross-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report prerequisites
+        run: |
+          echo "${{ github.job }} started" >> "$GITHUB_STEP_SUMMARY"
+          for tool in git rustup clang; do
+            command -v "$tool" || { echo "Bloqueado - $tool" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install release inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 meson ninja-build
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Prepare pinned toolchain
+        working-directory: rust
+        run: |
+          rustc -V || { echo "Bloqueado - rustup" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "short=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            output/cargo-target
+          key: cargo-x86_64-unknown-freebsd-release-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+      - name: Check target and inspection tools
+        working-directory: rust
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          rustup target add x86_64-unknown-freebsd
+          { command -v llvm-readelf && command -v llvm-nm; } || {
+            echo 'Bloqueado - LLVM' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+      - run: bash tools/rust-test.sh release
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vulkan-rust-${{ env.short }}-native-release
+          path: output/*/native/release/
+          if-no-files-found: error
+
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report prerequisites
+        run: |
+          echo "${{ github.job }} started" >> "$GITHUB_STEP_SUMMARY"
+          for tool in git rustup clang; do
+            command -v "$tool" || { echo "Bloqueado - $tool" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned toolchain
+        working-directory: rust
+        run: |
+          rustc -V || { echo "Bloqueado - rustup" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "short=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            output/cargo-target
+          key: cargo-x86_64-unknown-linux-gnu-docs-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+      - working-directory: rust
+        run: cargo doc --workspace --locked --no-deps
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/output/cargo-target/docs
+
+  native-unaffected:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report prerequisites
+        run: |
+          echo "${{ github.job }} started" >> "$GITHUB_STEP_SUMMARY"
+          for tool in git make python3 sudo; do
+            command -v "$tool" || { echo "Bloqueado - $tool" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 lld-18 llvm-18 meson ninja-build pkg-config unzip wget
+          export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
+          bash .github/prepare-native-ci.sh
+      - name: Install native dependencies
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
+          make deps
+      - name: Build and test without Rust
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
+          if command -v cargo || command -v rustc; then exit 1; fi
+          status=0
+          make APP_STATIC_ARCHIVES=.deps/native/ps5-payload-sdk/target/lib/libps5platform.a || status=1
+          make test || status=1
+          exit "$status"
