@@ -1,0 +1,11 @@
+[package]
+name = "ps5vk-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+ps5-vulkan-sys = { path = "../ps5-vulkan-sys" }

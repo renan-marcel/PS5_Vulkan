@@ -1,0 +1,76 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -21,4 +21,12 @@
+ {
+ std::array<char, 48> banner{};
++
++void stage(const char *name, bool first = false) noexcept
++{
++    if (auto *log = std::fopen("/app0/rust-radv.txt", first ? "w" : "a")) {
++        std::fprintf(log, "%s\n", name);
++        std::fclose(log);
++    }
++}
+
+ void draw_scene(ps5::demo::Canvas &canvas) noexcept
+@@ -48,5 +56,7 @@
+ int main()
+ {
+-    (void)run_rust_probe("/app0/rust-probe.txt");
++    stage("main entered", true);
++    stage(run_rust_probe("/app0/rust-probe.txt") ? "rust OK" : "rust or report failed");
++    stage("diagnostics begin");
+ #if defined(AGC_DRIVER_CANARY)
+     const DiagnosticSummary summary =
+@@ -59,4 +69,5 @@
+ #endif
+     (void)summary;
++    stage("diagnostics returned");
+     // A queued battery can ask the probe to leave the console once it is done
+     // (the queue's "exit", diagnostics.hpp): the work is in the log either way,
+@@ -66,4 +77,5 @@
+     static DiagnosticWebServer web_server;
+     web_server.start(8080);
++    stage(web_server.ready() ? "http ready" : "http unavailable");
+     char local_ip[16]{};
+     if (diagnostics_local_ip(local_ip, sizeof(local_ip)) && web_server.ready())
+@@ -81,4 +93,12 @@
+         ps5::demo::read_asset_text("/app0/assets/banner.txt", std::span{banner},
+                                    "WEB IP UNAVAILABLE");
+-    ps5::demo::run(draw_scene, banner.data(), []() noexcept { web_server.poll(); });
++    stage("renderer begin");
++    ps5::demo::run(draw_scene, banner.data(), []() noexcept {
++        static bool first = true;
++        if (first) {
++            first = false;
++            stage("service loop reached after initial flip");
++        }
++        web_server.poll();
++    });
+ }
+--- a/sce_sys/param.json
++++ b/sce_sys/param.json
+@@ -8,7 +8,7 @@
+   "attribute2": 0,
+   "attribute3": 0,
+-  "conceptId": "99026",
++  "conceptId": "99027",
+   "contentBadgeType": 1,
+-  "contentId": "UP9000-PPSA99026_00-PS5VKRUST0000001",
++  "contentId": "UP9000-PPSA99027_00-PS5VKRUST0000002",
+   "contentVersion": "01.000.000",
+   "downloadDataSize": 256,
+@@ -23,5 +23,5 @@
+     "defaultLanguage": "en-US",
+     "en-US": {
+-      "titleName": "PS5 Vulkan Rust Probe"
++      "titleName": "PS5 Vulkan Rust RADV Link"
+     }
+   },
+@@ -34,5 +34,5 @@
+   "requiredSystemSoftwareVersion": "0x0000000000000000",
+   "sdkVersion": "0x0000000000000000",
+-  "titleId": "PPSA99026",
++  "titleId": "PPSA99027",
+   "versionFileUri": ""
+ }

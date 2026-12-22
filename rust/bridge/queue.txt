@@ -1,0 +1,10 @@
+buffer 4
+buffer 256
+buffer 4096
+buffer 65536
+buffer 1048576
+clear 123456ff
+clear ff804020
+clear 00ff00ff
+triangle 0000ffff
+triangle 204060ff

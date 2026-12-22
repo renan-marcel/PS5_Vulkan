@@ -1,0 +1,9 @@
+[workspace]
+members = ["probe", "ps5-vulkan-sys"]
+resolver = "3"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

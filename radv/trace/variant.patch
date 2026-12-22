@@ -1,0 +1,269 @@
+--- a/radv/radv_smoke.c
++++ b/radv/radv_smoke.c
+@@ -897,4 +897,6 @@
+ }
+
++#include "trace/trace.h"
++
+ static uint64_t coherence_sink;
+
+@@ -2515,10 +2517,14 @@
+       .ppEnabledExtensionNames = display_extensions,
+    };
++   radv_step("begin", "vkCreateInstance", 0);
+    VkResult result = vkCreateInstance(&instance_info, NULL, &c->instance);
++   radv_step("end", "vkCreateInstance", (int)result);
+    check(result == VK_SUCCESS, "vkCreateInstance");
+    if (result != VK_SUCCESS || !load_instance(c->instance))
+       return false;
+    uint32_t count = 1;
++   radv_step("begin", "vkEnumeratePhysicalDevices", 0);
+    result = vkEnumeratePhysicalDevices(c->instance, &count, &c->physical);
++   radv_step("end", "vkEnumeratePhysicalDevices", (int)result);
+    check((result == VK_SUCCESS || result == VK_INCOMPLETE) && count == 1, "one physical device");
+    if (count == 0)
+@@ -2677,5 +2683,7 @@
+       .pQueueCreateInfos = &queue_info,
+    };
++   radv_step("begin", "vkCreateDevice", 0);
+    result = vkCreateDevice(c->physical, &device_info, NULL, &c->device);
++   radv_step("end", "vkCreateDevice", (int)result);
+    check(result == VK_SUCCESS, "vkCreateDevice");
+    if (result != VK_SUCCESS || !load_device(c->device))
+@@ -2686,5 +2694,5 @@
+ #undef LOAD
+    }
+-   vkGetDeviceQueue(c->device, c->family, 0, &c->queue);
++   TRACE_CALL(vkGetDeviceQueue, c->device, c->family, 0, &c->queue);
+
+    const VkCommandPoolCreateInfo pool_info = {
+@@ -2694,6 +2702,13 @@
+    };
+    const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+-   if (vkCreateCommandPool(c->device, &pool_info, NULL, &c->pool) != VK_SUCCESS ||
+-       vkCreateFence(c->device, &fence_info, NULL, &c->fence) != VK_SUCCESS)
++   radv_step("begin", "vkCreateCommandPool", 0);
++   result = vkCreateCommandPool(c->device, &pool_info, NULL, &c->pool);
++   radv_step("end", "vkCreateCommandPool", (int)result);
++   if (result != VK_SUCCESS)
++      return false;
++   radv_step("begin", "vkCreateFence", 0);
++   result = vkCreateFence(c->device, &fence_info, NULL, &c->fence);
++   radv_step("end", "vkCreateFence", (int)result);
++   if (result != VK_SUCCESS)
+       return false;
+    const VkCommandBufferAllocateInfo cmd_info = {
+@@ -2703,5 +2718,8 @@
+       .commandBufferCount = 1,
+    };
+-   return vkAllocateCommandBuffers(c->device, &cmd_info, &c->cmd) == VK_SUCCESS;
++   radv_step("begin", "vkAllocateCommandBuffers", 0);
++   result = vkAllocateCommandBuffers(c->device, &cmd_info, &c->cmd);
++   radv_step("end", "vkAllocateCommandBuffers", (int)result);
++   return result == VK_SUCCESS;
+ }
+
+@@ -3209,5 +3227,9 @@
+ main(void)
+ {
++   radv_step("begin", "main", 0);
++   radv_step("begin", "stderr_capture", 0);
+    const int captured = ps5_klog_capture_stderr("[radv-smoke:stderr] ");
++   radv_step("end", "stderr_capture", captured);
++   radv_step("begin", "environment", 0);
+    /* Optional NAME=VALUE lines for the driver's environment (RADV_DEBUG,
+     * ACO_DEBUG), read before the driver is. */
+@@ -3229,5 +3251,8 @@
+    if (getenv("RADV_SMOKE_STDERR") && freopen(getenv("RADV_SMOKE_STDERR"), "w", stderr))
+       setvbuf(stderr, NULL, _IOLBF, 0);
++   radv_step("end", "environment", 0);
++   radv_step("begin", "report_open", 0);
+    results = fopen(RESULTS_PATH, "w");
++   radv_step("end", "report_open", results ? 0 : errno);
+    report("RADV smoke test starts");
+    /* The line below arrives in klog prefixed "[radv-smoke:stderr]" when the
+@@ -3235,20 +3260,22 @@
+    report("standard error to klog: %s", captured == 0 ? "captured" : "not captured");
+    fprintf(stderr, "standard error reaches klog\n");
+-  test_fp_state();
++  TRACE_CALL(test_fp_state);
+   struct context c = {0};
+    /* RADV_SMOKE_ONLY=task runs the task shader checks alone, for a driver
+     * debugging them (RADV_DEBUG=shaders dumps every shader compiled). */
++   radv_step("begin", "context_create", 0);
+    const bool ready = context_create(&c);
++   radv_step("end", "context_create", ready ? 0 : 1);
+ #if defined(__PROSPERO__)
+    if (ready)
+-      test_title_files();
++      TRACE_CALL(test_title_files);
+ #endif
+    const char *const only = getenv("RADV_SMOKE_ONLY");
+    if (ready && only && strcmp(only, "task") == 0) {
+       if (c.task)
+-         test_task(&c);
++         TRACE_CALL(test_task, &c);
+ #if defined(__PROSPERO__)
+    } else if (ready && only && strcmp(only, "storage") == 0) {
+-      test_storage_offset(&c);
++      TRACE_CALL(test_storage_offset, &c);
+ #endif
+    } else if (ready && only && strcmp(only, "barycentric") == 0) {
+@@ -3256,67 +3283,77 @@
+        * with RADV_DEBUG=nongg, which a legacy geometry shader hangs. */
+       if (c.barycentric) {
+-         test_barycentric(&c);
+-         test_barycentric_pair(&c);
+-         test_barycentric_survey(&c);
++         TRACE_CALL(test_barycentric, &c);
++         TRACE_CALL(test_barycentric_pair, &c);
++         TRACE_CALL(test_barycentric_survey, &c);
+       } else {
+          report("barycentric: VK_KHR_fragment_shader_barycentric is not reported");
+       }
+    } else if (ready) {
+-      test_fill(&c);
+-      test_copy(&c);
+-      test_compute(&c);
+-      test_triangle(&c);
+-      test_tessellation(&c);
++      TRACE_CALL(test_fill, &c);
++      TRACE_CALL(test_copy, &c);
++      TRACE_CALL(test_compute, &c);
++      TRACE_CALL(test_triangle, &c);
++      TRACE_CALL(test_tessellation, &c);
+       /* Diagnostic runs without NGG, where a legacy GS hangs, skip the GS checks. */
+       if (!getenv("RADV_SMOKE_SKIP_GEOMETRY"))
+-         test_geometry(&c);
+-      test_scratch(&c);
+-      test_coherence(&c);
+-      test_primitive_id(&c);
++         TRACE_CALL(test_geometry, &c);
++      TRACE_CALL(test_scratch, &c);
++      TRACE_CALL(test_coherence, &c);
++      TRACE_CALL(test_primitive_id, &c);
+       if (c.barycentric) {
+-         test_barycentric(&c);
+-         test_barycentric_pair(&c);
+-         test_barycentric_survey(&c);
++         TRACE_CALL(test_barycentric, &c);
++         TRACE_CALL(test_barycentric_pair, &c);
++         TRACE_CALL(test_barycentric_survey, &c);
+       } else {
+          report("barycentric: VK_KHR_fragment_shader_barycentric is not reported; its checks are skipped");
+       }
+       if (c.shading_rate)
+-         test_shading_rate(&c);
++         TRACE_CALL(test_shading_rate, &c);
+       else
+          report("shading rate: VK_KHR_fragment_shading_rate is not reported; its checks are skipped");
+       if (c.acceleration_structure)
+-         test_acceleration_structure(&c);
++         TRACE_CALL(test_acceleration_structure, &c);
+       if (c.mesh)
+-         test_mesh(&c);
++         TRACE_CALL(test_mesh, &c);
+       else
+          report("mesh: VK_EXT_mesh_shader is not reported; its checks are skipped");
+       if (c.task)
+-         test_task(&c);
++         TRACE_CALL(test_task, &c);
+       else
+          report("task: task shaders are not reported; their checks are skipped");
+       if (getenv("RADV_SMOKE_SPARSE_TIMING") && supported_sparse_binding(&c))
+-         test_sparse_timing(&c);
++         TRACE_CALL(test_sparse_timing, &c);
+       if (c.display)
+-         test_display(&c);
++         TRACE_CALL(test_display, &c);
+       else
+          report("display: VK_KHR_display is not reported; its checks are skipped");
+ #if defined(__PROSPERO__)
+-      test_storage_offset(&c);
++      TRACE_CALL(test_storage_offset, &c);
+       /* Last: a GPU fault ends the run. It needs buffer device addresses. */
+       if (c.acceleration_structure)
+-         test_host_pointer(&c);
++         TRACE_CALL(test_host_pointer, &c);
+ #endif
+    }
+    if (c.device) {
+-      vkDeviceWaitIdle(c.device);
+-      vkDestroyFence(c.device, c.fence, NULL);
+-      vkDestroyCommandPool(c.device, c.pool, NULL);
+-      vkDestroyDevice(c.device, NULL);
++      radv_step("begin", "vkDeviceWaitIdle", 0);
++      const VkResult idle = vkDeviceWaitIdle(c.device);
++      radv_step("end", "vkDeviceWaitIdle", (int)idle);
++      TRACE_CALL(vkDestroyFence, c.device, c.fence, NULL);
++      TRACE_CALL(vkDestroyCommandPool, c.device, c.pool, NULL);
++      TRACE_CALL(vkDestroyDevice, c.device, NULL);
+    }
+    if (c.instance)
+-      vkDestroyInstance(c.instance, NULL);
++      TRACE_CALL(vkDestroyInstance, c.instance, NULL);
++   radv_step("count", "passed", (int)passed);
++   radv_step("count", "failed", (int)failed);
+    report("RADV smoke test ends: %u passed, %u failed", passed, failed);
+-   if (results)
+-      fclose(results);
+-   return failed == 0 && passed > 0 ? 0 : 1;
+-}
++   if (results) {
++      radv_step("begin", "report_close", 0);
++      const int closed = fclose(results);
++      results = NULL;
++      radv_step("end", "report_close", closed);
++   }
++   const int status = failed == 0 && passed > 0 ? 0 : 1;
++   radv_step("return", "main", status);
++   return status;
++}
+--- a/tooling/native/app_crt.cpp
++++ b/tooling/native/app_crt.cpp
+@@ -19,4 +19,5 @@
+     void _init_env(void *process_parameters);
+     void ps5_fp_ieee(void);
++    void radv_step(const char *phase, const char *name, int value);
+     int atexit(Destructor callback);
+     [[noreturn]] void exit(int status);
+@@ -81,6 +82,13 @@
+     (void)atexit(_fini);
+     _init();
++    radv_step("ready", "crt", 0);
+     const int status = application_main(argc, argv, nullptr);
++    radv_step("returned", "main", status);
++    radv_step("begin", "catchReturnFromMain", status);
+     catchReturnFromMain(status);
++    radv_step("end", "catchReturnFromMain", status);
++    const int registered = atexit([] { radv_step("entered", "atexit_callback", 0); });
++    radv_step("registered", "atexit_callback", registered);
++    radv_step("begin", "exit", status);
+     exit(status);
+ }
+--- a/sce_sys/param-radv.json
++++ b/sce_sys/param-radv.json
+@@ -8,7 +8,7 @@
+   "attribute2": 0,
+   "attribute3": 0,
+-  "conceptId": "99024",
++  "conceptId": "99025",
+   "contentBadgeType": 1,
+-  "contentId": "UP9000-PPSA99024_00-PS5VKRADV0000001",
++  "contentId": "UP9000-PPSA99025_00-PS5VKRADV0000001",
+   "contentVersion": "01.000.000",
+   "downloadDataSize": 256,
+@@ -23,5 +23,5 @@
+     "defaultLanguage": "en-US",
+     "en-US": {
+-      "titleName": "PS5 Vulkan RADV Modes"
++      "titleName": "PS5 Vulkan RADV Trace"
+     }
+   },
+@@ -34,5 +34,5 @@
+   "requiredSystemSoftwareVersion": "0x0000000000000000",
+   "sdkVersion": "0x0000000000000000",
+-  "titleId": "PPSA99024",
++  "titleId": "PPSA99025",
+   "versionFileUri": ""
+ }
