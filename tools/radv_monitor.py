@@ -35,6 +35,11 @@ def parse_report(text):
             "last_line": text.splitlines()[-1] if text else ""}
 
 
+def report_filename(title):
+    present_titles = {"PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035"}
+    return "vulkan-init.txt" if title in present_titles else "radv-smoke.txt"
+
+
 def classify(line):
     if FAULT.search(line):
         return "fault"
@@ -201,7 +206,7 @@ def poll(cfg, recorder, stop):
                                 steps = bytearray()
                                 ftp.retrbinary("RETR radv-steps.txt", steps.extend)
                                 recorder.steps(title, files["radv-steps.txt"].get("modify", ""), steps)
-                            filename = "vulkan-init.txt" if title in ("PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034") else "radv-smoke.txt"
+                            filename = report_filename(title)
                             if filename not in files:
                                 recorder.connection(title, "waiting for report")
                                 continue

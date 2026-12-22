@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from radv_monitor import Recorder, TITLES, classify, parse_report, capture
+from radv_monitor import Recorder, TITLES, classify, parse_report, capture, report_filename
 
 
 class FakeSocket:
@@ -82,6 +82,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_rust_present_fresh_title(self):
         title = "PPSA99035"
+        self.assertEqual(report_filename(title), "vulkan-init.txt")
         self.assertEqual(classify("launch " + title), "context")
         with tempfile.TemporaryDirectory() as tmp:
             recorder = Recorder(Path(tmp))
