@@ -84,7 +84,7 @@ O preenchimento usou 2774188860, a cópia começou no offset 4 do destino
 e a espera pela fence retornou VK_SUCCESS antes do mapeamento. A limpeza
 terminou nos três casos. O ps5vk executa o preenchimento na CPU durante
 a submissão. O teste confirma os dados observáveis após a espera.
-A execução do ps5vk no console e a cobertura de extensões seguem abertas.
+A cobertura de extensões segue aberta.
 
 SHA-256 do executável comum
 `6928fced1456d04df38a5f94d7a5745411bbe84dce82e5e193f89e0b08b65276`.
@@ -121,3 +121,18 @@ o seguinte resultado com o ICD ps5vk.
 O resultado global foi FAIL, sem casos pulados. O simulador
 `host/ps5/ps5_host.cpp` registra submissões sem executar os comandos na
 GPU. Esses resultados abrangem somente o host.
+
+### PPSA99036 no PS5 — 2026-12-22
+
+O relatório `vulkan-init.txt` do build `842dd92` identificou PS5 AGC GPU
+(ps5vk), API 1.1.0. C++ e Rust concordaram sobre as propriedades e a única
+família de filas. Os buffers exigiram 4096 e 4352 bytes, alinhamento 256
+e máscara 0x3. A submissão e a espera pela fence retornaram VK_SUCCESS.
+Rust verificou 4096 bytes no offset 4. A limpeza terminou com `result=OK`.
+
+As 38 linhas de `begin FILL` até `result=OK` coincidiram com RADV no PS5
+e com ps5vk e lavapipe no host. O relatório `rust-probe.txt` confirmou
+41 → 42 → 43 com uma chamada de retorno. Ambos foram lidos via FTP.
+A janela de 120 segundos do klog terminou sem registrar a execução.
+SHA-256 de `vulkan-init.txt`
+`74b808b02c54e644155ad3578658b97b122789517259a9350b6011f51a611e1d`.
