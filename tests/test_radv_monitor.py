@@ -58,6 +58,19 @@ class MonitorTests(unittest.TestCase):
             recorder.snapshot("PPSA99030", "1", b"Rust fill result=0 verified_bytes=4096\nresult=OK\n")
             self.assertEqual(recorder.state["titles"]["PPSA99030"]["fill"], "OK")
 
+    def test_ps5vk_fill(self):
+        title = "PPSA99036"
+        self.assertIn(title, TITLES)
+        self.assertEqual(report_filename(title), "vulkan-init.txt")
+        self.assertEqual(classify("launch " + title), "context")
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = Recorder(Path(tmp))
+            data = b"Rust fill result=0 verified_bytes=4096\n"
+            recorder.snapshot(title, "1", data)
+            self.assertEqual(recorder.state["titles"][title]["fill"], "unconfirmed")
+            recorder.snapshot(title, "2", data + b"result=OK\n")
+            self.assertEqual(recorder.state["titles"][title]["fill"], "OK")
+
     def test_compare(self):
         self.assertEqual(classify("launch PPSA99031"), "context")
         with tempfile.TemporaryDirectory() as tmp:
