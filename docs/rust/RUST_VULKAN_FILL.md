@@ -66,3 +66,27 @@ Os três grupos VKR passaram neste cenário coerente. Timeout e limites
 inválidos foram simulados no host. Antes de avançar para imagens, repetir
 com tamanho mínimo no console e confrontar com uma transferência C++
 independente.
+
+## VKR-091–105 — transferência coerente em 2026-12-22
+
+O mesmo executável Linux de `7d23e36` rodou com o loader Vulkan e um
+manifesto por execução em `VK_DRIVER_FILES`. O controle RADV vem do
+relatório do PPSA99030 de `7bde880` citado acima.
+
+| Driver | Ambiente | Requisitos em bytes (origem/destino) | Alinhamento | Máscara | Bytes validados |
+| --- | --- | --- | --- | --- | --- |
+| RADV | PS5 | 4096/4112 | 16 | 0x7ad | 4096 |
+| ps5vk | Linux Docker | 4096/4352 | 256 | 0x3 | 4096 |
+| lavapipe | Linux Docker | 4096/4100 | 64 | 0x1 | 4096 |
+
+As 38 linhas de `begin FILL` até `result=OK` coincidiram nos três logs.
+O preenchimento usou 2774188860, a cópia começou no offset 4 do destino
+e a espera pela fence retornou VK_SUCCESS antes do mapeamento. A limpeza
+terminou nos três casos. O ps5vk executa o preenchimento na CPU durante
+a submissão. O teste confirma os dados observáveis após a espera.
+A execução do ps5vk no console e a cobertura de extensões seguem abertas.
+
+SHA-256 do executável comum
+`6928fced1456d04df38a5f94d7a5745411bbe84dce82e5e193f89e0b08b65276`.
+SHA-256 do ICD ps5vk do host
+`7a8fb1b8dcd0eb6f96a456d6572f42e3822cbc0f80e32d6f8a0e490b32f44ae9`.
