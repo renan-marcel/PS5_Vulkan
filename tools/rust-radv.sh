@@ -13,6 +13,7 @@ mode=${2:-link}
 title_override=${3:-}
 backend=radv
 case "$mode" in
+    ps5vk-batch256) backend=ps5vk; title=PPSA99037; mode=batch ;;
     ps5vk-fill) backend=ps5vk; title=PPSA99036; mode=fill ;;
     link) title=PPSA99027 ;;
     init) title=PPSA99028 ;;
@@ -22,7 +23,7 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
     [[ $mode == present && $title_override == PPSA99035 ]] || {
@@ -46,7 +47,7 @@ if [[ $backend == ps5vk ]]; then
     support="$dir/.deps/native/psbc/lib/libpsbc_support.ps5.a"
     resolver=vkGetInstanceProcAddr
     symbols=(ps5vk_CreateInstance ps5vk_CreateDevice ps5vk_CmdFillBuffer)
-    variant=ps5vk/fill
+    variant=ps5vk/$mode
 else
     resolver=vk_icdGetInstanceProcAddr
     symbols=(radv_CreateInstance radv_CreateDevice radv_CmdDraw)
@@ -144,7 +145,7 @@ if [[ $mode != link ]]; then
         run ./host-fill | tee "$logs/host-fill.txt"
         run python3 -m unittest discover -s tests -p test_radv_monitor.py 2>&1 | tee "$logs/monitor.txt"
         extra+=("-DFILL_REV=\"$rev\"")
-        if [[ $backend == ps5vk ]]; then
+        if [[ $backend == ps5vk && $mode == fill ]]; then
             run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/PS5VKRUST0000011/g;s/Rust Query/Rust ps5vk Fill/g" sce_sys/param.json
             run sed -i "s/vk_icdGetInstanceProcAddr/$resolver/g;s/RADV  VULKAN/PS5VK VULKAN/;s/RUST VULKAN OK/RUST FILL OK/" src/main.cpp
             run sed -i "s/PPSA99030/$title/g" rust/bridge/fill.hpp
@@ -157,15 +158,29 @@ if [[ $mode != link ]]; then
             run cp rust/samples/present/main.cpp src/main.cpp
         elif [[ $mode == batch ]]; then
             extra+=(-DCOMPARE_FILL -DRUST_BATCH)
+            if [[ $backend == ps5vk ]]; then
+                run sed -i "s/PPSA99033/$title/g" rust/bridge/runner.hpp
+            fi
             run bash tools/rust-batch.sh "$out" "$host" "$rev" "$title"
-            if [[ $title == PPSA99033 ]]; then
+            if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then
                 extra+=(-DBATCH_256)
-                run sed -i 's/99029/99033/g;s/PS5VKRUST0000004/PS5VKRUST0000008/g;s/Rust Query/Rust Runner 256/g' sce_sys/param.json
+                product=PS5VKRUST0000008
+                label="Rust Runner 256"
+                if [[ $backend == ps5vk ]]; then
+                    product=PS5VKRUST0000012
+                    label="Rust ps5vk Runner"
+                fi
+                run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product/g;s/Rust Query/$label/g" sce_sys/param.json
             else
                 run sed -i 's/99029/99032/g;s/PS5VKRUST0000004/PS5VKRUST0000007/g;s/Rust Query/Rust Runner/g' sce_sys/param.json
             fi
             run git apply rust/bridge/batch.patch
-            if [[ $title == PPSA99033 ]]; then
+            if [[ $backend == ps5vk ]]; then
+                run sed -i "s/vk_icdGetInstanceProcAddr/$resolver/g;s/RADV  VULKAN/PS5VK VULKAN/" src/main.cpp
+                run awk '$1 == "buffer"' "$out/reports/host-batch/rust-queue.txt" >"$out/reports/buffers.txt"
+                test "$(wc -l <"$out/reports/buffers.txt")" -eq 64
+            fi
+            if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then
                 run sed -i 's/RUST VULKAN RUNNER/RUST VULKAN 256/' src/main.cpp
             fi
         elif [[ $mode == compare ]]; then
@@ -183,7 +198,11 @@ if [[ $mode != link ]]; then
     llvm-nm --undefined-only build/obj/src_main.cpp.o >"$logs/init.nm"
     grep " U ${resolver}$" "$logs/init.nm"
     run cp -r dist/PPSA99027 "dist/$title"
-    if [[ $mode == batch ]]; then run cp "$out/reports/host-batch/rust-queue.txt" "dist/$title/rust-queue.txt"; fi
+    if [[ $mode == batch ]]; then
+        queue="$out/reports/host-batch/rust-queue.txt"
+        if [[ $backend == ps5vk ]]; then queue="$out/reports/buffers.txt"; fi
+        run cp "$queue" "dist/$title/rust-queue.txt"
+    fi
     run cp sce_sys/param.json "dist/$title/sce_sys/"
 fi
 stub() {
@@ -221,7 +240,7 @@ fi
 if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
     if [[ $mode == batch ]]; then
         queue_symbol=ps5vk_queue
-        if [[ $title == PPSA99033 ]]; then queue_symbol=ps5vk_queue256; fi
+        if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then queue_symbol=ps5vk_queue256; fi
         for symbol in "$queue_symbol" ps5vk_image; do
             grep " U $symbol$" "$logs/init.nm"
             grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"

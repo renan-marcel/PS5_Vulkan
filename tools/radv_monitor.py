@@ -17,7 +17,7 @@ import time
 
 from ps5_console import ROOT, load_settings, split_lines
 
-TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036")
+TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036", "PPSA99037")
 END = re.compile(r"RADV smoke test ends: (\d+) passed, (\d+) failed")
 FAULT = re.compile(r"\b(?:SIGSYS|SIGSEGV|SIGABRT|SIGBUS|SIGILL|signal[: ]+\d+|fatal trap|"
                    r"page fault|gpu fault|backtrace|coredump|CE-\d+-\d+)\b", re.I)
@@ -36,7 +36,7 @@ def parse_report(text):
 
 
 def report_filename(title):
-    present_titles = {"PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036"}
+    present_titles = {"PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036", "PPSA99037"}
     return "vulkan-init.txt" if title in present_titles else "radv-smoke.txt"
 
 
@@ -117,7 +117,7 @@ class Recorder:
             if stream == "titles" and title == "PPSA99031":
                 matched = all(f"compare bytes={size} match=1" in text.splitlines() for size in (4, 4096))
                 report["compare"] = "OK" if matched and report["last_line"] == "result=OK" else "unconfirmed"
-            if stream == "titles" and title in ("PPSA99032", "PPSA99033"):
+            if stream == "titles" and title in ("PPSA99032", "PPSA99033", "PPSA99037"):
                 started = re.findall(r"^case (\d+) begin ", text, re.M)
                 ended = dict(re.findall(r"^case (\d+) end (PASS|FAIL|PENDING|SKIP)$", text, re.M))
                 report.update(running=int(started[-1]) if started and started[-1] not in ended else None,

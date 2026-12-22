@@ -15,6 +15,7 @@ from ps5_console import load_settings
 
 TITLE = "PPSA99032"
 EXTENDED = "PPSA99033"
+EXTENDED_TITLES = (EXTENDED, "PPSA99037")
 QUEUE = "rust-queue.txt"
 
 
@@ -127,7 +128,7 @@ def expected_data(kind, arg):
 def collect(remote, out, revision):
     for name in (QUEUE, "rust-cases.jsonl", "vulkan-init.txt", "rust-radv.txt", "rust-probe.txt"):
         (out / name).write_bytes(remote.transfer(name))
-    jobs = parse_queue((out / QUEUE).read_bytes(), remote.title == EXTENDED)
+    jobs = parse_queue((out / QUEUE).read_bytes(), remote.title in EXTENDED_TITLES)
     check((out / "rust-cases.jsonl").read_bytes(), jobs, revision)
     for i, (kind, arg) in enumerate(jobs, 1):
         if kind == "buffer":
@@ -147,13 +148,13 @@ def collect(remote, out, revision):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build", type=Path, help="RADV debug build folder")
+    parser.add_argument("build", type=Path, help="Rust runner build folder")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--queue", type=Path, help="Replace only the queue for the next launch")
     group.add_argument("--update", action="store_true", help="Update changed files of the closed runner")
     args = parser.parse_args()
     build = args.build.resolve()
-    titles = [t for t in (TITLE, EXTENDED) if (build / "artifacts" / t).is_dir()]
+    titles = [t for t in (TITLE, *EXTENDED_TITLES) if (build / "artifacts" / t).is_dir()]
     if len(titles) != 1:
         raise ValueError("Expected exactly one Rust runner package")
     title = titles[0]
@@ -187,7 +188,7 @@ def main():
                     print(digest(data), name, "updated" if changed else "same", file=log, flush=True)
         elif args.queue:
             data = args.queue.read_bytes()
-            parse_queue(data, title == EXTENDED)
+            parse_queue(data, title in EXTENDED_TITLES)
             (out / "previous.txt").write_bytes(remote.transfer(QUEUE))
             (out / QUEUE).write_bytes(remote.transfer(QUEUE, data))
         else:
