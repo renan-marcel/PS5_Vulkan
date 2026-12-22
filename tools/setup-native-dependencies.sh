@@ -89,8 +89,21 @@ if [[ -z $zlib_library || ! -f $zlib_root/usr/include/zlib.h ||
         rm -f -- "$zlib_archive"
     fi
     if [[ ! -f $zlib_archive ]]; then
-        wget -q "$zlib_url" -O "$zlib_archive.download"
-        mv "$zlib_archive.download" "$zlib_archive"
+        for attempt in 1 2 3; do
+            rm -f -- "$zlib_archive.download"
+            if wget -q --tries=3 --waitretry=2 "$zlib_url" -O "$zlib_archive.download" &&
+                printf '%s  %s\n' "$zlib_hash" "$zlib_archive.download" |
+                    sha256sum --check --strict >/dev/null 2>&1; then
+                mv "$zlib_archive.download" "$zlib_archive"
+                break
+            fi
+            rm -f -- "$zlib_archive.download"
+            if ((attempt == 3)); then
+                echo "failed to download the pinned zlib $zlib_version archive" >&2
+                exit 1
+            fi
+            sleep "$attempt"
+        done
     fi
     printf '%s  %s\n' "$zlib_hash" "$zlib_archive" | sha256sum --check --strict >/dev/null
     rm -rf -- "$zlib_source" "$zlib_root"
