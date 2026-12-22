@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Mihawk-99
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Isolated C++ + Rust startup test with the debug RADV archive linked whole.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PS5_PAYLOAD_SDK_FORK=/work/PS5_PayloadSDK PS5_MESA_FORK=/work/PS5_Mesa
+export GIT_CONFIG_COUNT=3
+for i in 0 1 2; do export "GIT_CONFIG_KEY_$i=safe.directory"; done
+export GIT_CONFIG_VALUE_0="$PWD" GIT_CONFIG_VALUE_1="$PS5_PAYLOAD_SDK_FORK" GIT_CONFIG_VALUE_2="$PS5_MESA_FORK"
+rev=$(git rev-parse HEAD)
+mode=${2:-link}
+case "$mode" in
+    link) title=PPSA99027 ;;
+    init) title=PPSA99028 ;;
+    query) title=PPSA99029 ;;
+    fill) title=PPSA99030 ;;
+    compare) title=PPSA99031 ;;
+    batch) title=PPSA99032 ;;
+    batch256) title=PPSA99033; mode=batch ;;
+    present) title=PPSA99034 ;;
+    *) echo "Expected link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+esac
+sdk_rev=b83202be73e930050e00de0f1b4d9ec46c0391bf
+mesa_rev=1ba9874f478657ccf6da72ce55f0260164cc0bd0
+rust_rev=f101d686e18417554811b959aff7bc8c032ef11f
+git -C "$PS5_MESA_FORK" cat-file -e "$mesa_rev^{commit}"
+git -C "$PS5_PAYLOAD_SDK_FORK" cat-file -e "$sdk_rev^{commit}"
+test "$(git -C "$PS5_PAYLOAD_SDK_FORK" rev-parse 'v1.1.0^{commit}')" = "$rust_rev"
+dir=$(realpath "${1:?pass the RADV artifacts directory}")
+archive="$dir/libvulkan_radeon.ps5.a"
+provenance="$dir/PROVENANCE.txt"
+grep -Fx "revision: $mesa_rev" "$provenance"
+grep -Fx "sdk: $sdk_rev" "$provenance"
+grep -Fx "assertions: on" "$provenance"
+grep -Fx "archive sha256: $(sha256sum "$archive" | cut -d' ' -f1)" "$provenance"
+
+out=/output/vulkan-rust/${rev:0:7}/radv/debug/$(date -u +%Y%m%d-%H%M%S)
+echo "$out"
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
+mkdir "$out"/{logs,artifacts,reports}
+logs=$out/logs
+manifest=$out/reports/manifest.txt
+cp "$provenance" "$out/reports/"
+exec > >(tee "$logs/build.log") 2>&1
+start=$SECONDS
+trap 'echo "exit=$? duration=$((SECONDS-start))s" >>"$manifest"' EXIT
+{
+    echo "Vulkan=$rev Mesa=$mesa_rev C=$sdk_rev RustSDK=$rust_rev (reference) RADV=debug Rust=release title=$title"
+    rustc -Vv; cargo -V; clang --version; llvm-nm --version; meson --version; ninja --version
+} >"$manifest"
+run() {
+    local begin=$EPOCHREALTIME status=0
+    printf '%q ' "$@" >>"$manifest"
+    "$@" || status=$?
+    echo "exit=$status duration=$(awk -v s="$begin" -v e="$EPOCHREALTIME" 'BEGIN{print e-s}')s" >>"$manifest"
+    return "$status"
+}
+git diff --exit-code HEAD -- rust tools/rust-test.sh tools/rust-radv.sh
+rustc -V | grep -F 'rustc 1.91.1 '
+clang --version | grep 'version 19'
+llvm-nm --version | grep 'version 19'
+run bash tools/rust-test.sh host | tee "$logs/host.log"
+host=$(head -1 "$logs/host.log")
+run bash tools/rust-test.sh release | tee "$logs/release.log"
+release=$(head -1 "$logs/release.log")
+(cd "$release" && sha256sum -c SHA256SUMS)
+work=$(mktemp -d)
+git archive HEAD | tar -xC "$work"
+cd "$work"
+# Only the exported Rust title uses the SDK paired with the RADV archive.
+# Leave the native checkout and the fork's independent default untouched.
+run sed -i "s/^sdk_revision=.*/sdk_revision=$sdk_rev/" tools/setup-native-dependencies.sh
+run git apply rust/bridge/title.patch
+run git apply rust/bridge/radv-link.patch
+if [[ $mode != link ]]; then
+    run git -C "$PS5_MESA_FORK" archive "$mesa_rev" include/vulkan include/vk_video | tar -x
+    run clang++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude \
+        rust/tests/radv_init.cpp -o host-init
+    run ./host-init | tee "$logs/host-init.txt"
+    if [[ $mode == query || $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+        run clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude \
+            rust/tests/rust_query.cpp "$host/artifacts/libps5vk_probe.a" -o host-query
+        run ./host-query | tee "$logs/host-query.txt"
+    fi
+fi
+cp "$release/artifacts/libps5vk_probe.a" rust/
+export PATH=/usr/lib/llvm-19/bin:/usr/bin:/bin
+run make doctor
+run make deps
+test "$(cat .deps/native/ps5-payload-sdk/.ps5-sdk-revision)" = "$sdk_rev"
+run make 'APP_STATIC_ARCHIVES=.deps/native/ps5-payload-sdk/target/lib/libps5platform.a rust/libps5vk_probe.a'
+
+# The ordinary link is a negative control. No Vulkan calls from the application.
+llvm-nm --defined-only build/llvm-pie.elf >"$logs/before.nm"
+llvm-nm --undefined-only build/obj/src_*.o >"$logs/application.nm"
+if grep -E ' (vk[A-Z]|vk_icd|radv_)' "$logs/application.nm" "$logs/before.nm"; then
+    echo 'Unexpected Vulkan reference before RADV link' >&2
+    exit 1
+fi
+sdk=$PWD/.deps/native/ps5-payload-sdk
+if [[ $mode != link ]]; then
+    # Only the isolated main changes after the negative control link.
+    run git apply rust/bridge/radv-init.patch
+    if [[ $mode == query || $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+        run git apply rust/bridge/rust-query.patch
+        run clang++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude \
+            rust/tests/radv_init.cpp "$host/artifacts/libps5vk_probe.a" -o host-integrated
+        run ./host-integrated | tee "$logs/host-integrated.txt"
+    fi
+    extra=()
+    if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+        run clang++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
+            rust/tests/fill.cpp "$host/artifacts/libps5vk_probe.a" -o host-fill
+        run ./host-fill | tee "$logs/host-fill.txt"
+        run python3 -m unittest discover -s tests -p test_radv_monitor.py 2>&1 | tee "$logs/monitor.txt"
+        extra+=("-DFILL_REV=\"$rev\"")
+        if [[ $mode == present ]]; then
+            extra+=(-DRUST_PRESENT)
+            run bash tools/rust-present.sh "$out" "$host" "$rev"
+            run sed -i 's/99029/99034/g;s/PS5VKRUST0000004/PS5VKRUST0000009/g;s/Rust Query/Rust Present/g' sce_sys/param.json
+            run cp rust/samples/present/main.cpp src/main.cpp
+        elif [[ $mode == batch ]]; then
+            extra+=(-DCOMPARE_FILL -DRUST_BATCH)
+            run bash tools/rust-batch.sh "$out" "$host" "$rev" "$title"
+            if [[ $title == PPSA99033 ]]; then
+                extra+=(-DBATCH_256)
+                run sed -i 's/99029/99033/g;s/PS5VKRUST0000004/PS5VKRUST0000008/g;s/Rust Query/Rust Runner 256/g' sce_sys/param.json
+            else
+                run sed -i 's/99029/99032/g;s/PS5VKRUST0000004/PS5VKRUST0000007/g;s/Rust Query/Rust Runner/g' sce_sys/param.json
+            fi
+            run git apply rust/bridge/batch.patch
+            if [[ $title == PPSA99033 ]]; then
+                run sed -i 's/RUST VULKAN RUNNER/RUST VULKAN 256/' src/main.cpp
+            fi
+        elif [[ $mode == compare ]]; then
+            extra+=(-DCOMPARE_FILL)
+            run sed -i 's/99029/99031/g;s/PS5VKRUST0000004/PS5VKRUST0000006/g;s/Rust Query/Rust Compare/g' sce_sys/param.json
+            run sed -i 's/RUST VULKAN OK/RUST MATCH OK/' src/main.cpp
+        else
+            run sed -i 's/99029/99030/g;s/PS5VKRUST0000004/PS5VKRUST0000005/g;s/Rust Query/Rust Fill/g' sce_sys/param.json
+            run sed -i 's/RUST VULKAN OK/RUST FILL OK/' src/main.cpp
+        fi
+    fi
+    run env PS5_PAYLOAD_SDK="$sdk" sh tooling/prospero-clang18 -std=c++20 -O2 -Wall -Wextra \
+        -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -Iinclude \
+        "${extra[@]}" -c src/main.cpp -o build/obj/src_main.cpp.o
+    llvm-nm --undefined-only build/obj/src_main.cpp.o >"$logs/init.nm"
+    grep ' U vk_icdGetInstanceProcAddr$' "$logs/init.nm"
+    run cp -r dist/PPSA99027 "dist/$title"
+    if [[ $mode == batch ]]; then run cp "$out/reports/host-batch/rust-queue.txt" "dist/$title/rust-queue.txt"; fi
+    run cp sce_sys/param.json "dist/$title/sce_sys/"
+fi
+stub() {
+    PS5_PAYLOAD_SDK="$sdk" sh tooling/prospero-clang18 -std=c11 -O2 -fPIC \
+        -c "vendor/ps5/sdk/stubs/${2}_canary_link_stub.c" -o "build/$1.o"
+    "$sdk/bin/prospero-lld" --shared -soname "$1.prx" -o "build/$1.so" "build/$1.o"
+}
+stub libSceAgc agc
+stub libSceAgcDriver agc_driver
+source tools/radv-link.sh
+radv_link_recipe "$PWD" "$sdk" "$archive"
+run "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
+    --version-script tooling/native/app-symbols.map --exclude-libs=ALL -L build/obj \
+    -Map="$logs/link.map" -e _start -o build/rust-radv.elf \
+    build/obj/app_crt.o build/obj/app_cpp_runtime.o build/obj/src_*.o \
+    build/libSceAgc.so build/libSceAgcDriver.so rust/libps5vk_probe.a \
+    "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
+llvm-nm --defined-only build/rust-radv.elf >"$logs/after.nm"
+if [[ $mode == query || $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+    for symbol in ps5vk_layout ps5vk_properties ps5vk_families; do
+        grep " U $symbol$" "$logs/init.nm"
+        grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
+    done
+fi
+if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+    if [[ $mode == batch ]]; then
+        queue_symbol=ps5vk_queue
+        if [[ $title == PPSA99033 ]]; then queue_symbol=ps5vk_queue256; fi
+        for symbol in "$queue_symbol" ps5vk_image; do
+            grep " U $symbol$" "$logs/init.nm"
+            grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
+        done
+    fi
+    if [[ $mode == present ]]; then
+        symbol=ps5vk_present
+    elif [[ $mode == compare || $mode == batch ]]; then
+        symbol=ps5vk_compare
+    else
+        symbol=ps5vk_fill
+    fi
+    grep " U $symbol$" "$logs/init.nm"
+    grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
+fi
+for symbol in ps5vk_rust_probe ps5vk_rust_callback probe_increment vk_icdGetInstanceProcAddr \
+              radv_CreateInstance radv_CreateDevice radv_CmdDraw; do
+    grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
+done
+tool=build/host/ps5-native-tool
+run "$tool" link --in build/rust-radv.elf --out build/rust-radv-eboot.elf \
+    --stub-dir "$sdk/target/lib" --stub build/libSceAgc.so --stub build/libSceAgcDriver.so \
+    --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
+run "$tool" self --sign --in build/rust-radv-eboot.elf --out build/rust-radv.bin --magic 0x1D3D154F
+cp build/rust-radv.bin "dist/$title/eboot.bin"
+run make inspect INSPECT_FILE="dist/$title/eboot.bin"
+cp -r "dist/$title" build/rust-radv.elf rust/libps5vk_probe.a "$out/artifacts/"
+cd "$out"
+find artifacts -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+sha256sum -c --quiet SHA256SUMS
+cat SHA256SUMS >>"$manifest"
+sha256sum "artifacts/$title/eboot.bin"
