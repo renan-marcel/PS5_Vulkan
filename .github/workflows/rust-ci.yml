@@ -143,7 +143,7 @@ jobs:
       - name: Prepare native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 lld-18 llvm-18 pkg-config unzip wget
+          sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 lld-18 llvm-18 meson ninja-build pkg-config unzip wget
           export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
           bash .github/prepare-native-ci.sh
       - name: Install native dependencies
