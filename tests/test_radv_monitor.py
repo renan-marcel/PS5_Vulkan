@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from radv_monitor import Recorder, classify, parse_report, capture
+from radv_monitor import Recorder, TITLES, classify, parse_report, capture
 
 
 class FakeSocket:
@@ -68,6 +68,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_rust_present(self):
         title = "PPSA99034"
+        self.assertIn("PPSA99035", TITLES)
         self.assertEqual(classify("launch " + title), "context")
         with tempfile.TemporaryDirectory() as tmp:
             recorder = Recorder(Path(tmp))
@@ -78,6 +79,17 @@ class MonitorTests(unittest.TestCase):
                 recorder.snapshot(title, str(i), data.encode())
                 report = recorder.state["titles"][title]
                 self.assertEqual(report["presentation"], "OK" if i == 3 else "unconfirmed")
+
+    def test_rust_present_fresh_title(self):
+        title = "PPSA99035"
+        self.assertEqual(classify("launch " + title), "context")
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = Recorder(Path(tmp))
+            frames = "".join(f"frame={i} op=6 image={i%3} result=0\n" for i in range(600))
+            tail = ("presentation verified=600 samples=1800 replacements=1 elapsed_ms=10000 rc=0\n"
+                    "presentation cleanup complete\nend vkDestroyDevice\nend vkDestroyInstance\nresult=OK\n")
+            recorder.snapshot(title, "1", (frames + tail).encode())
+            self.assertEqual(recorder.state["titles"][title]["presentation"], "OK")
 
     def test_batch_progress(self):
         self.assertEqual(classify("launch PPSA99033"), "context")

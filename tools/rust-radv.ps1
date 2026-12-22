@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Mihawk-99
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([Parameter(Mandatory)][string]$RadvArtifacts, [switch]$InitializeVulkan, [switch]$RustQuery, [switch]$RustFill, [switch]$RustCompare, [switch]$RustBatch, [switch]$RustBatch256, [switch]$RustPresent)
+param([Parameter(Mandatory)][string]$RadvArtifacts, [switch]$InitializeVulkan, [switch]$RustQuery, [switch]$RustFill, [switch]$RustCompare, [switch]$RustBatch, [switch]$RustBatch256, [switch]$RustPresent, [ValidatePattern('^PPSA[0-9]{5}$')][string]$TitleId)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -21,5 +21,5 @@ if ($RustBatch -or $RustBatch256 -or $RustPresent) {
 docker build --build-arg "RUST_VERSION=$version" --build-arg "RADV_PACKAGES=$packages" -t $image "$root/docker/rust-test"
 if ($LASTEXITCODE) { throw 'Docker build failed' }
 $mode = if ($RustPresent) { 'present' } elseif ($RustBatch256) { 'batch256' } elseif ($RustBatch) { 'batch' } elseif ($RustCompare) { 'compare' } elseif ($RustFill) { 'fill' } elseif ($RustQuery) { 'query' } elseif ($InitializeVulkan) { 'init' } else { 'link' }
-docker run --rm @mounts -v "${dev}/output:/output" -v "${archiveDir}:/radv:ro" $image bash tools/rust-radv.sh /radv $mode
+docker run --rm @mounts -v "${dev}/output:/output" -v "${archiveDir}:/radv:ro" $image bash tools/rust-radv.sh /radv $mode $TitleId
 if ($LASTEXITCODE) { throw 'RADV link test failed' }

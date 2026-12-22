@@ -17,7 +17,7 @@ import time
 
 from ps5_console import ROOT, load_settings, split_lines
 
-TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034")
+TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035")
 END = re.compile(r"RADV smoke test ends: (\d+) passed, (\d+) failed")
 FAULT = re.compile(r"\b(?:SIGSYS|SIGSEGV|SIGABRT|SIGBUS|SIGILL|signal[: ]+\d+|fatal trap|"
                    r"page fault|gpu fault|backtrace|coredump|CE-\d+-\d+)\b", re.I)
@@ -119,7 +119,7 @@ class Recorder:
                               passed=sum(v == "PASS" for v in ended.values()),
                               failed=sum(v in ("FAIL", "PENDING") for v in ended.values()),
                               skipped=sum(v == "SKIP" for v in ended.values()), cases=ended)
-            if stream == "titles" and title == "PPSA99034":
+            if stream == "titles" and title in {"PPSA99034", "PPSA99035"}:
                 frames = re.findall(r"^frame=(\d+) op=6 image=\d+ result=0$", text, re.M)
                 summary = re.search(r"^presentation verified=600 samples=1800 replacements=1 "
                                     r"elapsed_ms=(\d+) rc=0$", text, re.M)

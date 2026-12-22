@@ -10,6 +10,7 @@ for i in 0 1 2; do export "GIT_CONFIG_KEY_$i=safe.directory"; done
 export GIT_CONFIG_VALUE_0="$PWD" GIT_CONFIG_VALUE_1="$PS5_PAYLOAD_SDK_FORK" GIT_CONFIG_VALUE_2="$PS5_MESA_FORK"
 rev=$(git rev-parse HEAD)
 mode=${2:-link}
+title_override=${3:-}
 case "$mode" in
     link) title=PPSA99027 ;;
     init) title=PPSA99028 ;;
@@ -21,6 +22,13 @@ case "$mode" in
     present) title=PPSA99034 ;;
     *) echo "Expected link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
+if [[ -n $title_override ]]; then
+    [[ $mode == present && $title_override == PPSA99035 ]] || {
+        echo 'A title override is supported only for the isolated PPSA99035 presentation build' >&2
+        exit 2
+    }
+    title=$title_override
+fi
 sdk_rev=b83202be73e930050e00de0f1b4d9ec46c0391bf
 mesa_rev=1ba9874f478657ccf6da72ce55f0260164cc0bd0
 rust_rev=f101d686e18417554811b959aff7bc8c032ef11f
@@ -119,7 +127,9 @@ if [[ $mode != link ]]; then
         if [[ $mode == present ]]; then
             extra+=(-DRUST_PRESENT)
             run bash tools/rust-present.sh "$out" "$host" "$rev"
-            run sed -i 's/99029/99034/g;s/PS5VKRUST0000004/PS5VKRUST0000009/g;s/Rust Query/Rust Present/g' sce_sys/param.json
+            product_code=PS5VKRUST0000009
+            if [[ $title == PPSA99035 ]]; then product_code=PS5VKRUST0000010; fi
+            run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product_code/g;s/Rust Query/Rust Present/g" sce_sys/param.json
             run cp rust/samples/present/main.cpp src/main.cpp
         elif [[ $mode == batch ]]; then
             extra+=(-DCOMPARE_FILL -DRUST_BATCH)
