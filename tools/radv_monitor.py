@@ -17,7 +17,7 @@ import time
 
 from ps5_console import ROOT, load_settings, split_lines
 
-TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035")
+TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036")
 END = re.compile(r"RADV smoke test ends: (\d+) passed, (\d+) failed")
 FAULT = re.compile(r"\b(?:SIGSYS|SIGSEGV|SIGABRT|SIGBUS|SIGILL|signal[: ]+\d+|fatal trap|"
                    r"page fault|gpu fault|backtrace|coredump|CE-\d+-\d+)\b", re.I)
@@ -36,7 +36,7 @@ def parse_report(text):
 
 
 def report_filename(title):
-    present_titles = {"PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035"}
+    present_titles = {"PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036"}
     return "vulkan-init.txt" if title in present_titles else "radv-smoke.txt"
 
 
@@ -111,7 +111,7 @@ class Recorder:
                 print(f"{digest}  logs/{name}", file=sums)
             text = data.decode("utf8", "replace")
             report = parse_report(text) if stream == "titles" else {"last_line": text.splitlines()[-1]}
-            if stream == "titles" and title == "PPSA99030":
+            if stream == "titles" and title in {"PPSA99030", "PPSA99036"}:
                 report["fill"] = ("OK" if "Rust fill result=0 verified_bytes=4096" in text.splitlines()
                                   and report["last_line"] == "result=OK" else "unconfirmed")
             if stream == "titles" and title == "PPSA99031":

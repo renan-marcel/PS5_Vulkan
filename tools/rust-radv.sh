@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (C) 2026 Mihawk-99
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Isolated C++ + Rust startup test with the debug RADV archive linked whole.
+# Isolated C++ + Rust startup test with RADV or ps5vk.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PS5_PAYLOAD_SDK_FORK=/work/PS5_PayloadSDK PS5_MESA_FORK=/work/PS5_Mesa
@@ -11,7 +11,9 @@ export GIT_CONFIG_VALUE_0="$PWD" GIT_CONFIG_VALUE_1="$PS5_PAYLOAD_SDK_FORK" GIT_
 rev=$(git rev-parse HEAD)
 mode=${2:-link}
 title_override=${3:-}
+backend=radv
 case "$mode" in
+    ps5vk-fill) backend=ps5vk; title=PPSA99036; mode=fill ;;
     link) title=PPSA99027 ;;
     init) title=PPSA99028 ;;
     query) title=PPSA99029 ;;
@@ -20,7 +22,7 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
     [[ $mode == present && $title_override == PPSA99035 ]] || {
@@ -36,26 +38,44 @@ git -C "$PS5_MESA_FORK" cat-file -e "$mesa_rev^{commit}"
 git -C "$PS5_PAYLOAD_SDK_FORK" cat-file -e "$sdk_rev^{commit}"
 test "$(git -C "$PS5_PAYLOAD_SDK_FORK" rev-parse 'v1.1.0^{commit}')" = "$rust_rev"
 dir=$(realpath "${1:?pass the RADV artifacts directory}")
-archive="$dir/libvulkan_radeon.ps5.a"
-provenance="$dir/PROVENANCE.txt"
-grep -Fx "revision: $mesa_rev" "$provenance"
-grep -Fx "sdk: $sdk_rev" "$provenance"
-grep -Fx "assertions: on" "$provenance"
-grep -Fx "archive sha256: $(sha256sum "$archive" | cut -d' ' -f1)" "$provenance"
+if [[ $backend == ps5vk ]]; then
+    test "$(cat "$dir/.deps/native/ps5-payload-sdk/.ps5-sdk-revision")" = "$sdk_rev"
+    archive="$dir/build/driver/ps5/libps5vk.ps5.a"
+    runtime="$dir/.deps/native/vulkan-runtime/lib/libvk_runtime.ps5.a"
+    compiler_archive="$dir/build/driver/ps5/libpsbc_driver.ps5.a"
+    support="$dir/.deps/native/psbc/lib/libpsbc_support.ps5.a"
+    resolver=vkGetInstanceProcAddr
+    symbols=(ps5vk_CreateInstance ps5vk_CreateDevice ps5vk_CmdFillBuffer)
+    variant=ps5vk/fill
+else
+    resolver=vk_icdGetInstanceProcAddr
+    symbols=(radv_CreateInstance radv_CreateDevice radv_CmdDraw)
+    variant=radv/debug
+    archive="$dir/libvulkan_radeon.ps5.a"
+    provenance="$dir/PROVENANCE.txt"
+    grep -Fx "revision: $mesa_rev" "$provenance"
+    grep -Fx "sdk: $sdk_rev" "$provenance"
+    grep -Fx "assertions: on" "$provenance"
+    grep -Fx "archive sha256: $(sha256sum "$archive" | cut -d' ' -f1)" "$provenance"
+fi
 
-out=/output/vulkan-rust/${rev:0:7}/radv/debug/$(date -u +%Y%m%d-%H%M%S)
+out=/output/vulkan-rust/${rev:0:7}/$variant/$(date -u +%Y%m%d-%H%M%S)
 echo "$out"
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 mkdir "$out"/{logs,artifacts,reports}
 logs=$out/logs
 manifest=$out/reports/manifest.txt
-cp "$provenance" "$out/reports/"
+if [[ $backend == ps5vk ]]; then
+    sha256sum "$archive" "$runtime" "$compiler_archive" "$support" >"$out/reports/driver.sha256"
+else
+    cp "$provenance" "$out/reports/"
+fi
 exec > >(tee "$logs/build.log") 2>&1
 start=$SECONDS
 trap 'echo "exit=$? duration=$((SECONDS-start))s" >>"$manifest"' EXIT
 {
-    echo "Vulkan=$rev Mesa=$mesa_rev C=$sdk_rev RustSDK=$rust_rev (reference) RADV=debug Rust=release title=$title"
+    echo "Vulkan=$rev Mesa=$mesa_rev C=$sdk_rev RustSDK=$rust_rev (reference) driver=$variant Rust=release title=$title"
     rustc -Vv; cargo -V; clang --version; llvm-nm --version; meson --version; ninja --version
 } >"$manifest"
 run() {
@@ -104,7 +124,7 @@ run make 'APP_STATIC_ARCHIVES=.deps/native/ps5-payload-sdk/target/lib/libps5plat
 llvm-nm --defined-only build/llvm-pie.elf >"$logs/before.nm"
 llvm-nm --undefined-only build/obj/src_*.o >"$logs/application.nm"
 if grep -E ' (vk[A-Z]|vk_icd|radv_)' "$logs/application.nm" "$logs/before.nm"; then
-    echo 'Unexpected Vulkan reference before RADV link' >&2
+    echo 'Unexpected Vulkan reference before driver link' >&2
     exit 1
 fi
 sdk=$PWD/.deps/native/ps5-payload-sdk
@@ -124,7 +144,11 @@ if [[ $mode != link ]]; then
         run ./host-fill | tee "$logs/host-fill.txt"
         run python3 -m unittest discover -s tests -p test_radv_monitor.py 2>&1 | tee "$logs/monitor.txt"
         extra+=("-DFILL_REV=\"$rev\"")
-        if [[ $mode == present ]]; then
+        if [[ $backend == ps5vk ]]; then
+            run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/PS5VKRUST0000011/g;s/Rust Query/Rust ps5vk Fill/g" sce_sys/param.json
+            run sed -i "s/vk_icdGetInstanceProcAddr/$resolver/g;s/RADV  VULKAN/PS5VK VULKAN/;s/RUST VULKAN OK/RUST FILL OK/" src/main.cpp
+            run sed -i "s/PPSA99030/$title/g" rust/bridge/fill.hpp
+        elif [[ $mode == present ]]; then
             extra+=(-DRUST_PRESENT "-DPRESENT_TITLE=\"$title\"")
             run bash tools/rust-present.sh "$out" "$host" "$rev" "$title"
             product_code=PS5VKRUST0000009
@@ -157,7 +181,7 @@ if [[ $mode != link ]]; then
         -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -Iinclude \
         "${extra[@]}" -c src/main.cpp -o build/obj/src_main.cpp.o
     llvm-nm --undefined-only build/obj/src_main.cpp.o >"$logs/init.nm"
-    grep ' U vk_icdGetInstanceProcAddr$' "$logs/init.nm"
+    grep " U ${resolver}$" "$logs/init.nm"
     run cp -r dist/PPSA99027 "dist/$title"
     if [[ $mode == batch ]]; then run cp "$out/reports/host-batch/rust-queue.txt" "dist/$title/rust-queue.txt"; fi
     run cp sce_sys/param.json "dist/$title/sce_sys/"
@@ -169,8 +193,18 @@ stub() {
 }
 stub libSceAgc agc
 stub libSceAgcDriver agc_driver
-source tools/radv-link.sh
-radv_link_recipe "$PWD" "$sdk" "$archive"
+if [[ $backend == ps5vk ]]; then
+    source tools/psbc-link.sh
+    psbc_link_recipe "$dir" "$sdk"
+    radv_linker_script=("${psbc_linker_script[@]}")
+    radv_link_flags=(--no-dynamic-linker -z nodynamic-undefined-weak)
+    radv_link_inputs=(--whole-archive "$archive" "$runtime" --no-whole-archive
+        -L "$sdk/target/lib" --start-group "$compiler_archive" "$support"
+        "$sdk/target/lib/libps5platform.a" "${psbc_runtime_archives[@]}" --end-group)
+else
+    source tools/radv-link.sh
+    radv_link_recipe "$PWD" "$sdk" "$archive"
+fi
 run "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script tooling/native/app-symbols.map --exclude-libs=ALL -L build/obj \
     -Map="$logs/link.map" -e _start -o build/rust-radv.elf \
@@ -203,8 +237,7 @@ if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]
     grep " U $symbol$" "$logs/init.nm"
     grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
 fi
-for symbol in ps5vk_rust_probe ps5vk_rust_callback probe_increment vk_icdGetInstanceProcAddr \
-              radv_CreateInstance radv_CreateDevice radv_CmdDraw; do
+for symbol in ps5vk_rust_probe ps5vk_rust_callback probe_increment "$resolver" "${symbols[@]}"; do
     grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
 done
 tool=build/host/ps5-native-tool
