@@ -132,3 +132,18 @@ coincidiram com o manifesto. A listagem final da primeira conexão omitiu
 eboot.bin. Uma nova conexão confirmou a presença e o hash do arquivo.
 SHA-256 de eboot.bin
 `44d7c5bcaaeda8b8482bc2ef12ff1a582733a9bf808e9858a22e2b18d4f19c3f`.
+
+### PS5 com ps5vk — primeira rodada de 64 buffers
+
+O PPSA99037, build `f0935e1`, PID 104, identificou PS5 AGC GPU (ps5vk)
+e API 1.1.0. Os 64 casos de 4 bytes a 1 MiB passaram sem falhas ou
+omissões. Cada caso completou a submissão C++ e a espera pela fence
+antes da submissão Rust e da segunda espera. As 128 submissões e as
+128 esperas retornaram VK_SUCCESS. O log confirmou a destruição do
+dispositivo e da instância, `result=OK` e o laço após o primeiro flip.
+
+Na coleta `20261222-233918-370334`, o arquivo `rust-cases.jsonl`
+coincidiu byte a byte com o do ps5vk no host. Os 64 pares RUN/PASS
+também coincidiram com o início das filas do RADV no PS5 e do lavapipe.
+SHA-256 do arquivo
+`89f85a5ff810a20c29e6b068582157f04ddb3e62a6ef4fa636efa22d370b9d00`.
