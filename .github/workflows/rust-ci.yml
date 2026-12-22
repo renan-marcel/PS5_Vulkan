@@ -75,6 +75,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y llvm-18 meson ninja-build
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
       - name: Prepare pinned toolchain
         working-directory: rust
         run: |
