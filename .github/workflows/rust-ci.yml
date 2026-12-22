@@ -142,7 +142,7 @@ jobs:
       - name: Prepare native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 lld-18 pkg-config unzip wget
+          sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 lld-18 llvm-18 pkg-config unzip wget
           export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
           bash .github/prepare-native-ci.sh
       - name: Install native dependencies
@@ -154,6 +154,6 @@ jobs:
           export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
           if command -v cargo || command -v rustc; then exit 1; fi
           status=0
-          make || status=1
+          make APP_STATIC_ARCHIVES=.deps/native/ps5-payload-sdk/target/lib/libps5platform.a || status=1
           make test || status=1
           exit "$status"
