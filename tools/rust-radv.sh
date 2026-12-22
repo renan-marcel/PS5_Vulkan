@@ -125,8 +125,8 @@ if [[ $mode != link ]]; then
         run python3 -m unittest discover -s tests -p test_radv_monitor.py 2>&1 | tee "$logs/monitor.txt"
         extra+=("-DFILL_REV=\"$rev\"")
         if [[ $mode == present ]]; then
-            extra+=(-DRUST_PRESENT)
-            run bash tools/rust-present.sh "$out" "$host" "$rev"
+            extra+=(-DRUST_PRESENT "-DPRESENT_TITLE=\"$title\"")
+            run bash tools/rust-present.sh "$out" "$host" "$rev" "$title"
             product_code=PS5VKRUST0000009
             if [[ $title == PPSA99035 ]]; then product_code=PS5VKRUST0000010; fi
             run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product_code/g;s/Rust Query/Rust Present/g" sce_sys/param.json

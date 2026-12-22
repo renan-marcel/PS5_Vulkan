@@ -442,8 +442,8 @@ inline int32_t present(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, Vk
                        PFN_vkGetDeviceProcAddr get, Transfer &base, uint32_t types)
 {
     Presentation p{base, types, instance, gpu, get};
-    record(base.log, "PPSA99034 build=%s frames=600 replace=300 acquire_ms=2000 fence_ms=5000",
-           FILL_REV);
+    record(base.log, "%s build=%s frames=600 replace=300 acquire_ms=2000 fence_ms=5000",
+           PRESENT_TITLE, FILL_REV);
     auto result = p.discover(lookup);
     if (result == VK_SUCCESS)
         result = p.create();

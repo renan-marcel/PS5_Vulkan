@@ -5,6 +5,7 @@ set -euo pipefail
 out=$1
 host=$2
 rev=$3
+title=$4
 dir=$out/reports/host-present
 mkdir "$dir"
 glslangValidator --version >"$out/reports/glslang.txt"
@@ -18,7 +19,7 @@ done
 cc=(clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude)
 "${cc[@]}" rust/tests/present.cpp "$host/artifacts/libps5vk_probe.a" -o "$dir/mock"
 "$dir/mock" | tee "$out/logs/host-present-mock.txt"
-"${cc[@]}" -DRUST_PRESENT -DHOST_PRESENT "-DFILL_REV=\"$rev\"" \
+"${cc[@]}" -DRUST_PRESENT -DHOST_PRESENT "-DPRESENT_TITLE=\"$title\"" "-DFILL_REV=\"$rev\"" \
     rust/tests/batch_vulkan.cpp "$host/artifacts/libps5vk_probe.a" -l:libvulkan.so.1 -o "$dir/host-vulkan"
 export VK_DRIVER_FILES
 VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)
