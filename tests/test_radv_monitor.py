@@ -106,18 +106,21 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(recorder.state["titles"][title]["presentation"], "OK")
 
     def test_batch_progress(self):
+        self.assertIn("PPSA99037", TITLES)
+        self.assertEqual(report_filename("PPSA99037"), "vulkan-init.txt")
+        self.assertEqual(classify("launch PPSA99037"), "context")
         self.assertEqual(classify("launch PPSA99033"), "context")
         self.assertEqual(classify("launch PPSA99032"), "context")
-        with tempfile.TemporaryDirectory() as tmp:
-            recorder = Recorder(Path(tmp))
-            title = "PPSA99033"
-            data = b"case 1 begin buffer arg=4\ncase 1 end PASS\ncase 2 begin triangle arg=0\n"
-            recorder.snapshot(title, "1", data)
-            self.assertEqual(recorder.state["titles"][title]["running"], 2)
-            recorder.snapshot(title, "2", data + b"case 2 end PENDING\ncase 3 end SKIP\nresult=Falha\n")
-            report = recorder.state["titles"][title]
-            self.assertEqual((report["passed"], report["failed"], report["skipped"]), (1, 1, 1))
-            self.assertIsNone(report["running"])
+        for title in ("PPSA99032", "PPSA99033", "PPSA99037"):
+            with tempfile.TemporaryDirectory() as tmp:
+                recorder = Recorder(Path(tmp))
+                data = b"case 1 begin buffer arg=4\ncase 1 end PASS\ncase 2 begin triangle arg=0\n"
+                recorder.snapshot(title, "1", data)
+                self.assertEqual(recorder.state["titles"][title]["running"], 2)
+                recorder.snapshot(title, "2", data + b"case 2 end PENDING\ncase 3 end SKIP\nresult=Falha\n")
+                report = recorder.state["titles"][title]
+                self.assertEqual((report["passed"], report["failed"], report["skipped"]), (1, 1, 1))
+                self.assertIsNone(report["running"])
 
     def test_steps_separate_from_smoke(self):
         with tempfile.TemporaryDirectory() as tmp:

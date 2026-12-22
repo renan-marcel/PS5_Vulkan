@@ -107,3 +107,28 @@ diretório do build. A coleta original está na pasta irmã 20261222-065509-6821
 Os resultados cobrem os cenários descritos de VKR-031 a VKR-075.
 Falhas parciais e timeout foram simulados no host. A bateria não avalia
 conformidade Vulkan.
+
+## Runner ps5vk PPSA99037 — 2026-12-22
+
+Use o ambiente Docker do [teste de transferência](RUST_VULKAN_FILL.md)
+com a árvore compilada montada em `/driver` e execute
+`bash tools/rust-radv.sh /driver ps5vk-batch256`. O pacote leva somente
+os 64 buffers de `reports/buffers.txt` como fila inicial. A fila completa
+fica em `reports/host-batch/rust-queue.txt`. O coletor identifica o título
+pelo diretório do pacote.
+
+Com `build` apontando para o diretório que contém `artifacts` e `reports`,
+execute `python tools/rust_batch.py "$build"` após cada rodada. Confira o
+resultado antes de trocar a fila. Com o título fechado, use
+`python tools/rust_batch.py "$build" --queue "$build/reports/host-batch/rust-queue.txt"`
+para repetir os buffers e incluir os 192 casos de gráficos e computação.
+Abra o título novamente e colete os relatórios da nova execução.
+
+Build `f0935e1`, driver da árvore `7d23e36`. O lavapipe passou nos 256
+casos com 384 leituras iguais à referência Python. No host, o ICD ps5vk
+passou nos 64 buffers com 128 submissões. O FSELF teve zero erros
+estáticos. Os hashes dos 572 arquivos lidos por FTP em modo bruto
+coincidiram com o manifesto. A listagem final da primeira conexão omitiu
+eboot.bin. Uma nova conexão confirmou a presença e o hash do arquivo.
+SHA-256 de eboot.bin
+`44d7c5bcaaeda8b8482bc2ef12ff1a582733a9bf808e9858a22e2b18d4f19c3f`.

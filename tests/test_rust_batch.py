@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from rust_batch import check, digest, main, parse_queue, Remote, TITLE
+from rust_batch import check, collect, digest, main, parse_queue, Remote, TITLE
 
 
 class BatchTest(unittest.TestCase):
@@ -26,6 +26,21 @@ class BatchTest(unittest.TestCase):
                 parse_queue(bad, extended=True)
         self.assertEqual(parse_queue(b"indexed 04030201\ntexture 01020304", extended=True),
                          [("indexed", 0x01020304), ("texture", 0x04030201)])
+
+    def test_ps5vk_initial_queue(self):
+        remote = Mock(title="PPSA99037")
+        rows = [dict(build="abc", jobs=64)]
+        for i in range(1, 65):
+            rows.extend([dict(id=i, case="buffer", arg=4*i, status="RUN"),
+                         dict(id=i, status="PASS")])
+        files = {"rust-queue.txt": "".join(f"buffer {4*i}\n" for i in range(1, 65)).encode(),
+                 "rust-cases.jsonl": "\n".join(map(json.dumps, rows)).encode(),
+                 "vulkan-init.txt": b"batch pass=64 fail=0 skip=0\nresult=OK\n",
+                 "rust-radv.txt": b"", "rust-probe.txt": b"result=OK\n"}
+        remote.transfer.side_effect = files.__getitem__
+        with tempfile.TemporaryDirectory() as tmp:
+            collect(remote, Path(tmp), "abc")
+            self.assertEqual(remote.transfer.call_count, len(files))
 
     def test_incomplete(self):
         rows = [dict(build="abc", jobs=1), dict(id=1, case="buffer", arg=4, status="RUN")]
