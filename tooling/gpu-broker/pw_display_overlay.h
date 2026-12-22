@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Mihawk-99 */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifndef PW_DISPLAY_OVERLAY_H
 #define PW_DISPLAY_OVERLAY_H
 #include "pw_display_copy.h"
