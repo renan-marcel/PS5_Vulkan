@@ -144,18 +144,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 lld-18 pkg-config unzip wget
           export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
-          sdk=b83202be73e930050e00de0f1b4d9ec46c0391bf
-          export PS5_PAYLOAD_SDK_FORK="$RUNNER_TEMP/PS5_PayloadSDK"
-          git init "$PS5_PAYLOAD_SDK_FORK"
-          git -C "$PS5_PAYLOAD_SDK_FORK" fetch --depth=1 https://github.com/renan-marcel/PS5_PayloadSDK.git "$sdk" || {
-            echo "Bloqueado - PayloadSDK $sdk" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          }
-          echo "PS5_PAYLOAD_SDK_FORK=$PS5_PAYLOAD_SDK_FORK" >> "$GITHUB_ENV"
-          make deps || { echo 'Bloqueado - make deps' >> "$GITHUB_STEP_SUMMARY"; exit 1; }
-          if [[ ! -s .deps/native/psbc/include/psbc_compile.h ]]; then
-            echo 'Bloqueado - make test requires psbc_compile.h' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          bash .github/prepare-native-ci.sh
+      - name: Install native dependencies
+        run: |
+          export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin
+          make deps
       - name: Build and test without Rust
         run: |
           export PATH=/usr/lib/llvm-18/bin:/usr/bin:/bin

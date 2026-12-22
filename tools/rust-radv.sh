@@ -69,6 +69,9 @@ release=$(head -1 "$logs/release.log")
 work=$(mktemp -d)
 git archive HEAD | tar -xC "$work"
 cd "$work"
+# Only the exported Rust title uses the SDK paired with the RADV archive.
+# Leave the native checkout and the fork's independent default untouched.
+run sed -i "s/^sdk_revision=.*/sdk_revision=$sdk_rev/" tools/setup-native-dependencies.sh
 run git apply rust/bridge/title.patch
 run git apply rust/bridge/radv-link.patch
 if [[ $mode != link ]]; then

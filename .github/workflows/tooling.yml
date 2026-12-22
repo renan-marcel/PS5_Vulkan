@@ -74,6 +74,9 @@ jobs:
           echo "TITLE_ID=$title_id" >> "$GITHUB_ENV"
           echo "CONTENT_VERSION=$content_version" >> "$GITHUB_ENV"
 
+      - name: Prepare pinned SDK checkout and compiler interface
+        run: bash .github/prepare-native-ci.sh
+
       - name: Lint source and metadata
         run: make lint
 
