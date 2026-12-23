@@ -8,10 +8,30 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from rust_batch import check, collect, digest, main, parse_queue, Remote, TITLE
+from rust_batch import check, collect, digest, main, parse_queue, Remote, TITLE, wait_for_runner
 
 
 class BatchTest(unittest.TestCase):
+    @patch("rust_batch.time.sleep")
+    def test_wait_for_completion(self, sleep):
+        remote = Mock()
+        remote.transfer.side_effect = [b"Vulkan init begin\n", b"service loop reached after initial flip\n"]
+        with tempfile.TemporaryDirectory() as tmp:
+            wait_for_runner(remote, Path(tmp), 30)
+        sleep.assert_called_once_with(1)
+        self.assertEqual(remote.transfer.call_count, 2)
+        remote.transfer.assert_called_with("rust-radv.txt")
+
+    def test_wait_keeps_failed_or_partial_log(self):
+        remote = Mock()
+        for error, data in [(ValueError, b"Vulkan init failed\nservice loop reached after initial flip\n"),
+                            (TimeoutError, b"Vulkan init begin\n")]:
+            remote.transfer.return_value = data
+            with tempfile.TemporaryDirectory() as tmp, patch("rust_batch.time.monotonic", side_effect=[0, 3]):
+                with self.assertRaises(error):
+                    wait_for_runner(remote, Path(tmp), 2)
+                self.assertEqual((Path(tmp) / "rust-radv.txt").read_bytes(), data)
+
     def test_queue(self):
         self.assertEqual(parse_queue(b"buffer 4\r\nclear 123456ff"), [("buffer", 4), ("clear", 0xff563412)])
         for bad in (b"", b"buffer 6", b"clear zz", b"triangle ff0000ff", b"buffer 4\n"*33):

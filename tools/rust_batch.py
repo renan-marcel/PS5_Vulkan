@@ -127,6 +127,25 @@ def expected_data(kind, arg):
     return b"".join(word.to_bytes(4, "little") for word in words)
 
 
+def wait_for_runner(remote, out, seconds):
+    """Poll the small stage log before downloading a snapshot of the batch."""
+    deadline = time.monotonic() + seconds
+    while True:
+        data = remote.transfer("rust-radv.txt")
+        stages = data.splitlines()
+        failed = (b"rust or report failed", b"Vulkan log unavailable", b"Vulkan init failed")
+        if any(stage in failed for stage in stages):
+            (out / "rust-radv.txt").write_bytes(data)
+            raise ValueError("Runner failed, see rust-radv.txt")
+        if b"service loop reached after initial flip" in stages:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            (out / "rust-radv.txt").write_bytes(data)
+            raise TimeoutError("Runner still incomplete, see rust-radv.txt")
+        time.sleep(min(1, remaining))
+
+
 def collect(remote, out, revision):
     for name in (QUEUE, "rust-cases.jsonl", "vulkan-init.txt", "rust-radv.txt", "rust-probe.txt"):
         (out / name).write_bytes(remote.transfer(name))
@@ -163,7 +182,10 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--queue", type=Path, help="Replace only the queue for the next launch")
     group.add_argument("--update", action="store_true", help="Update changed files of the closed runner")
+    group.add_argument("--wait", type=int, metavar="SECONDS", help="Wait for the running batch before collecting")
     args = parser.parse_args()
+    if args.wait is not None and args.wait <= 0:
+        parser.error("--wait must be positive")
     build = args.build.resolve()
     titles = [t for t in (TITLE, *EXTENDED_TITLES) if (build / "artifacts" / t).is_dir()]
     if len(titles) != 1:
@@ -203,6 +225,8 @@ def main():
             (out / "previous.txt").write_bytes(remote.transfer(QUEUE))
             (out / QUEUE).write_bytes(remote.transfer(QUEUE, data))
         else:
+            if args.wait:
+                wait_for_runner(remote, out, args.wait)
             collect(remote, out, revision)
     finally:
         if remote.ftp:
