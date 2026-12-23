@@ -147,3 +147,22 @@ coincidiu byte a byte com o do ps5vk no host. Os 64 pares RUN/PASS
 também coincidiram com o início das filas do RADV no PS5 e do lavapipe.
 SHA-256 do arquivo
 `89f85a5ff810a20c29e6b068582157f04ddb3e62a6ef4fa636efa22d370b9d00`.
+
+### PS5 com ps5vk — rodada completa de 2026-12-22
+
+PPSA99037, PID 105, build `f0935e1`, PS5 AGC GPU (ps5vk), API 1.1.0.
+A coleta `20261223-014738-789603` (UTC) registrou 256 PASS, 0 FAIL e
+0 SKIP. Passaram 64 buffers, 32 clears, 32 triângulos, 32 desenhos
+indexados, 32 texturas e 64 casos de computação. As 512 submissões e
+512 esperas retornaram VK_SUCCESS. O log confirmou a destruição do
+dispositivo e da instância, `result=OK` e o laço após o primeiro flip.
+
+A fila e os 256 pares RUN/PASS coincidiram com o RADV no PS5
+(`110e67e`, PPSA99033) e o lavapipe no host (`f0935e1`). Os 256 arquivos
+RGBA e 128 arquivos de computação das leituras C++ e Rust totalizaram
+6.291.456 bytes. Todos coincidiram byte a byte com os dois controles
+e com a referência Python. SHA-256 de `rust-cases.jsonl`
+`8b8003422dde4d0adf099d7e05309be7b10f4263f604d750ca7697c5a83d4b51`.
+
+Esta rodada cobre os casos portáveis de VKR-096–100. A matriz de
+extensões opcionais e recusas de VKR-101–105 continua aberta.
