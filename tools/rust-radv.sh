@@ -13,6 +13,8 @@ mode=${2:-link}
 title_override=${3:-}
 backend=radv
 case "$mode" in
+    radv-extensions) title=PPSA99038; mode=query ;;
+    ps5vk-extensions) backend=ps5vk; title=PPSA99039; mode=query ;;
     ps5vk-batch256) backend=ps5vk; title=PPSA99037; mode=batch ;;
     ps5vk-fill) backend=ps5vk; title=PPSA99036; mode=fill ;;
     link) title=PPSA99027 ;;
@@ -23,7 +25,7 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
     [[ $mode == present && $title_override == PPSA99035 ]] || {
@@ -139,6 +141,13 @@ if [[ $mode != link ]]; then
         run ./host-integrated | tee "$logs/host-integrated.txt"
     fi
     extra=()
+    if [[ $title == PPSA99038 || $title == PPSA99039 ]]; then
+        product=PS5VKRUST0000013
+        if [[ $backend == ps5vk ]]; then product=PS5VKRUST0000014; fi
+        extra+=("-DEXTENSION_REV=\"$rev\"" "-DEXTENSION_TITLE=\"$title\"")
+        run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product/g;s/Rust Query/Rust $backend Extensions/g" sce_sys/param.json
+        run sed -i "s/vk_icdGetInstanceProcAddr/$resolver/g;s/RADV  VULKAN/${backend^^}  VULKAN/" src/main.cpp
+    fi
     if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
         run clang++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
             rust/tests/fill.cpp "$host/artifacts/libps5vk_probe.a" -o host-fill

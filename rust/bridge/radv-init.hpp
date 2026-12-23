@@ -5,6 +5,9 @@
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
+#ifdef EXTENSION_REV
+#include <cstring>
+#endif
 #ifdef FILL_REV
 #include "fill.h"
 #ifdef RUST_PRESENT
@@ -44,6 +47,9 @@ struct Summary
     char gpu[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]{};
     uint32_t version{};
     uint32_t family = UINT32_MAX;
+#ifdef EXTENSION_REV
+    bool surface{};
+#endif
 #ifdef BATCH_256
     bool canCompute{};
 #endif
@@ -62,6 +68,35 @@ inline void record(std::FILE *log, const char *format, ...)
     }
 }
 
+#ifdef EXTENSION_REV
+template <class Enumerate>
+inline bool inventory(std::FILE *log, const char *scope, Enumerate enumerate,
+                      bool &surface, bool &display, bool &swapchain)
+{
+    uint32_t count = 0;
+    auto rc = enumerate(&count, nullptr);
+    record(log, "count %s result=%d n=%u", scope, int(rc), count);
+    if (rc != VK_SUCCESS || count > 4096)
+        return false;
+    if (!count)
+        return true;
+    auto *items = static_cast<VkExtensionProperties *>(std::calloc(count, sizeof(VkExtensionProperties)));
+    if (!items)
+        return false;
+    const auto capacity = count;
+    rc = enumerate(&count, items);
+    const bool complete = rc == VK_SUCCESS && count == capacity;
+    for (uint32_t i = 0; complete && i < count; ++i) {
+        const char *name = items[i].extensionName;
+        record(log, "extension %s %s %u", scope, name, items[i].specVersion);
+        surface |= std::strcmp(name, VK_KHR_SURFACE_EXTENSION_NAME) == 0;
+        display |= std::strcmp(name, VK_KHR_DISPLAY_EXTENSION_NAME) == 0;
+        swapchain |= std::strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+    }
+    std::free(items);
+    return complete;
+}
+#endif
 #ifdef FILL_REV
 #include "fill.hpp"
 #endif
@@ -141,6 +176,30 @@ inline bool probe(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, std::FI
     info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue_info;
+#ifdef EXTENSION_REV
+    auto enumerate = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+        lookup(instance, "vkEnumerateDeviceExtensionProperties"));
+    bool surface = false, display = false, swapchain = false;
+    if (!enumerate || !inventory(log, "device", [&](uint32_t *n, VkExtensionProperties *items) {
+            return enumerate(physical, nullptr, n, items);
+        }, surface, display, swapchain))
+        return false;
+    const char *negative = "VK_PS5VK_missing_probe";
+    info.enabledExtensionCount = 1;
+    info.ppEnabledExtensionNames = &negative;
+    VkDevice unexpected{};
+    record(log, "begin reject %s", negative);
+    result = vkCreateDevice(physical, &info, nullptr, &unexpected);
+    record(log, "reject result=%d", int(result));
+    if (result == VK_SUCCESS && unexpected)
+        vkDestroyDevice(unexpected, nullptr);
+    if (result != VK_ERROR_EXTENSION_NOT_PRESENT)
+        return false;
+    const char *name = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    info.enabledExtensionCount = summary.surface && swapchain ? 1u : 0u;
+    info.ppEnabledExtensionNames = &name;
+    record(log, "enable swapchain=%u", info.enabledExtensionCount);
+#endif
 #ifdef RUST_PRESENT
     const char *extensions[]{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     if (!supports(lookup,instance,physical,extensions,1,log))
@@ -199,6 +258,21 @@ inline bool run(PFN_vkGetInstanceProcAddr lookup, std::FILE *log, Summary &summa
     VkInstanceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     info.pApplicationInfo = &app;
+#ifdef EXTENSION_REV
+    record(log, "%s build=%s", EXTENSION_TITLE, EXTENSION_REV);
+    auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+        lookup(nullptr, "vkEnumerateInstanceExtensionProperties"));
+    bool surface = false, display = false, unused = false;
+    if (!enumerate || !inventory(log, "instance", [&](uint32_t *n, VkExtensionProperties *items) {
+            return enumerate(nullptr, n, items);
+        }, surface, display, unused))
+        return false;
+    const char *names[]{VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_DISPLAY_EXTENSION_NAME};
+    info.enabledExtensionCount = surface ? (display ? 2u : 1u) : 0u;
+    info.ppEnabledExtensionNames = names;
+    summary.surface = surface;
+    record(log, "enable surface=%d display=%d", int(surface), int(surface && display));
+#endif
 #ifdef RUST_PRESENT
     const char *extensions[]{VK_KHR_SURFACE_EXTENSION_NAME,
 #ifdef HOST_PRESENT
