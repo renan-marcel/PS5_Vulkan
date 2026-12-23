@@ -14,7 +14,7 @@ struct Sample
     ~Sample()
     {
         if (!pending)
-            for (unsigned op = SRC_BUFFER; op <= DST_MEMORY; ++op)
+            for (unsigned op = DROP_FENCE; op <= DST_MEMORY; ++op)
                 if (owned & (1u << op))
                     transfer.invoke(op, 0, 0, nullptr);
     }
@@ -48,10 +48,18 @@ struct Sample
 inline int32_t measured(void *ctx, uint32_t op, uint64_t a, uint64_t b, uint64_t *io) noexcept
 {
     auto &s = *static_cast<Sample *>(ctx);
-    if (op >= SRC_BUFFER && op <= DST_MEMORY)
+    if (op >= DROP_FENCE && op <= DST_MEMORY)
         return 0;
-    if (s.ready && (op == BUFFER || op == ALLOCATE || op == BIND))
-        return 0;
+    if (s.ready)
+    {
+        auto &t = s.transfer;
+        if (op == BUFFER || op == ALLOCATE || op == BIND || op == COMMAND)
+            return 0;
+        if (op == POOL)
+            return t.ResetCommandPool(t.device, t.pool, 0);
+        if (op == FENCE)
+            return t.ResetFences(t.device, 1, &t.fence);
+    }
     const bool timed = op == SUBMIT || op == WAIT;
     const auto start = timed ? s.now() : 0;
     const auto rc = s.transfer.invoke(op, a, b, io);
@@ -59,6 +67,8 @@ inline int32_t measured(void *ctx, uint32_t op, uint64_t a, uint64_t b, uint64_t
         (op == WAIT ? s.wait : s.submit) = s.now() - start;
     if (rc == VK_SUCCESS)
     {
+        if (op == POOL || op == FENCE)
+            s.owned |= 1u << (op == POOL ? DROP_POOL : DROP_FENCE);
         if (op == BUFFER)
             s.owned |= 1u << (SRC_BUFFER + a);
         if (op == ALLOCATE)
@@ -104,6 +114,6 @@ inline int32_t benchmark(const Transfer &base, uint32_t types)
             }
         }
     }
-    record(base.log, "reuse buffers=4 allocations=4 samples=212");
+    record(base.log, "reuse buffers=4 allocations=4 pools=2 commands=2 fences=2 samples=212");
     return 0;
 }

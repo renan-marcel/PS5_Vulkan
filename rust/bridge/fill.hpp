@@ -26,6 +26,10 @@ struct Transfer
     PFN_vkCmdPipelineBarrier CmdPipelineBarrier{};
     PFN_vkCmdCopyBuffer CmdCopyBuffer{};
     PFN_vkEndCommandBuffer EndCommandBuffer{};
+#ifdef VKR_REFERENCE
+    PFN_vkResetCommandPool ResetCommandPool{};
+    PFN_vkResetFences ResetFences{};
+#endif
     PFN_vkCreateFence CreateFence{};
     PFN_vkQueueSubmit QueueSubmit{};
     PFN_vkWaitForFences WaitForFences{};
@@ -60,6 +64,10 @@ struct Transfer
         DEVICE(CmdPipelineBarrier)
         DEVICE(CmdCopyBuffer)
         DEVICE(EndCommandBuffer)
+#ifdef VKR_REFERENCE
+        DEVICE(ResetCommandPool)
+        DEVICE(ResetFences)
+#endif
         DEVICE(CreateFence)
         DEVICE(QueueSubmit)
         DEVICE(WaitForFences)
