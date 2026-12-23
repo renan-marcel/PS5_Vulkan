@@ -79,6 +79,7 @@ struct Presentation
     bool keep{};
 #ifdef GRAPHICS_STRESS
     GraphicsRun graphics{};
+    GpuClock clock{};
     static constexpr uint64_t deadline = 120000;
 #else
     static constexpr uint64_t deadline = 30000;
@@ -350,6 +351,9 @@ struct Presentation
         begin.renderArea.extent = {w, h};
         begin.clearValueCount = 1;
         begin.pClearValues = &clear;
+#ifdef GRAPHICS_STRESS
+        clock.begin(t.cmd);
+#endif
         render.CmdBeginRenderPass(t.cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
         render.CmdBindPipeline(t.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, render.pipeline);
 #ifdef GRAPHICS_STRESS
@@ -367,6 +371,9 @@ struct Presentation
         render.CmdDraw(t.cmd, 3, 1, 0, 0);
 #endif
         render.CmdEndRenderPass(t.cmd);
+#ifdef GRAPHICS_STRESS
+        clock.end(t.cmd);
+#endif
         VkImageMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         barrier.image = images[index];
@@ -486,7 +493,10 @@ inline int32_t frameStep(void *ctx, uint32_t op, uint32_t frame, uint64_t timeou
         p.graphics.times[op] = after - before;
     if (op == Verify && rc == VK_SUCCESS)
     {
-        p.graphics.sample(p.base.log, frame);
+        uint64_t gpu = 0;
+        rc = p.clock.read(p.base.device, gpu);
+        if (rc == VK_SUCCESS)
+            p.graphics.sample(p.base.log, frame, gpu);
         if (!before || after < before)
             return -1;
     }
@@ -506,6 +516,10 @@ inline int32_t present(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, Vk
     record(base.log, "%s build=%s frames=600 replace=300 acquire_ms=2000 fence_ms=5000",
            PRESENT_TITLE, FILL_REV);
     auto result = p.discover(lookup);
+#ifdef GRAPHICS_STRESS
+    if (result == VK_SUCCESS)
+        result = p.clock.create(lookup, instance, gpu, get, base.device, base.family, base.log);
+#endif
     if (result == VK_SUCCESS)
         result = p.create();
     record(base.log, "presentation setup=%d", int(result));
@@ -536,6 +550,9 @@ inline int32_t present(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, Vk
     if (rc == 2 || p.keep || (p.chain && p.DeviceWaitIdle(base.device) != VK_SUCCESS))
         return 2;
     p.releaseChain();
+#ifdef GRAPHICS_STRESS
+    p.clock.release(base.device);
+#endif
     if (p.surface)
         p.DestroySurfaceKHR(instance, p.surface, nullptr);
     record(base.log, "presentation cleanup complete");

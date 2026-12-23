@@ -11,9 +11,12 @@ from rust_batch import collect_graphics
 from rust_graphics import PROFILES, summarize
 
 
-def fixture(passes=4, spike=0):
+def fixture(passes=4, spike=0, gpu=None):
     lines = [f"PPSA99044 build={'a'*40} frames=600 replace=300 acquire_ms=2000 fence_ms=5000",
              "surface 3840x2160 BGRA8=1 FIFO=1", f"graphics passes={passes} width=3840 height=2160 clock=ns"]
+    if gpu:
+        lines.insert(2, "gpu-clock bits=64 period_ns=10.000")
+    suffix = f" gpu={gpu}" if gpu else ""
     for i in range(passes):
         for n in range(600):
             if n == 300:
@@ -25,7 +28,7 @@ def fixture(passes=4, spike=0):
                 loops = 32 if spike else min(1024, 32 << (n // 30))
             submit = spike if i == 4 and n == 0 else 3
             lines.extend([f"gfx pass={i} frame={n} profile={name} draws={draws} triangles={triangles} "
-                          f"layers={layers} loops={loops} acquire=1 record=2 submit={submit} present={n+1} wait=4 verify=5",
+                          f"layers={layers} loops={loops} acquire=1 record=2 submit={submit} present={n+1} wait=4 verify=5{suffix}",
                           f"frame={n} op=6 image=0 result=0"])
         lines.append(f"presentation verified={(i+1)*600} samples={(i+1)*1800} replacements={i+1} "
                      "elapsed_ms=10000 rc=0")
@@ -52,6 +55,24 @@ class GraphicsTests(unittest.TestCase):
         self.assertEqual(stopped[0]["loops"], 32)
         with self.assertRaises(ValueError):
             summarize(fixture(5).replace("loops=512", "loops=1024", 1))
+
+    def test_gpu_clock(self):
+        text = fixture(5, gpu=5)
+        result = summarize(text)
+        self.assertEqual(result["gpu_clock"], {"bits": 64, "period_ns": 10.0})
+        row = result["workloads"][0]
+        self.assertEqual((row["gpu_median_ns"], row["gpu_p95_ns"], row["gpu_max_ns"]), (5, 5, 5))
+        # Frame 0 spends 3 + 1 + 4 ns between submission and the fence.
+        for old, new in [(" gpu=5", ""), (" gpu=5", " gpu=0"), (" gpu=5", " gpu=9"),
+                         ("gpu-clock bits=64 period_ns=10.000\n", ""),
+                         ("bits=64", "bits=0"), ("period_ns=10.000", "period_ns=0.000")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                summarize(text.replace(old, new, 1))
+
+    def test_logs_without_gpu_clock_keep_their_columns(self):
+        result = summarize(fixture())
+        self.assertNotIn("gpu_clock", result)
+        self.assertFalse([key for key in result["workloads"][0] if key.startswith("gpu")])
 
     @patch("rust_batch.time.sleep")
     def test_collect(self, sleep):

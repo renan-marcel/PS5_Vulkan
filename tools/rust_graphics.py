@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Mihawk-99
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check complete graphics runs and summarize CPU wall times for each workload."""
+"""Check complete graphics runs and summarize CPU and GPU times for each workload."""
 import argparse
 import csv
 import hashlib
@@ -27,7 +27,8 @@ PROFILES = {
 }
 PHASES = ("acquire", "record", "submit", "present", "wait", "verify")
 ROW = re.compile(r"gfx pass=(\d+) frame=(\d+) profile=(\w+) draws=(\d+) triangles=(\d+) "
-                 r"layers=(\d+) loops=(\d+)" + "".join(fr" {key}=(\d+)" for key in PHASES))
+                 r"layers=(\d+) loops=(\d+)" + "".join(fr" {key}=(\d+)" for key in PHASES)
+                 + r"(?: gpu=(\d+))?")
 
 
 def summarize(text):
@@ -40,6 +41,9 @@ def summarize(text):
     passes, width, height = map(int, config[0])
     if passes not in (4, 5) or (width, height) not in ((320, 180), (1920, 1080), (3840, 2160)):
         raise ValueError("Unexpected target")
+    clock = re.findall(r"^gpu-clock bits=(\d+) period_ns=(\d+\.\d+)$", text, re.M)
+    if len(clock) > 1 or any(not 36 <= int(bits) <= 64 or float(period) <= 0 for bits, period in clock):
+        raise ValueError("Unexpected GPU clock")
     lines = text.splitlines()
     if f"surface {width}x{height} BGRA8=1 FIFO=1" not in lines or lines[-6:] != [
             "presentation cleanup complete", "begin vkDestroyDevice", "end vkDestroyDevice",
@@ -48,6 +52,7 @@ def summarize(text):
     names = tuple(PROFILES)
     results = []
     groups = {}
+    gpu = {}
     frames = 0
     checked = 0
     replaced = 0
@@ -73,10 +78,17 @@ def summarize(text):
                     or (int(match[1]), int(match[2]), match[3]) != (lap, frame, profile)
                     or tuple(map(int, match.groups()[3:7])) != work):
                 raise ValueError(f"Invalid workload at frame {frames}")
-            phases = tuple(map(int, match.groups()[7:]))
+            phases = tuple(map(int, match.groups()[7:13]))
             if not 0 < sum(phases) <= 120_000_000_000:
                 raise ValueError("Invalid clock interval")
+            # The render pass runs between the submission and its fence. Allow 1%
+            # because the GPU and CPU clocks are independent.
+            if bool(clock) != (match[14] is not None) or (
+                    clock and not 0 < int(match[14]) <= sum(phases[2:5]) * 1.01):
+                raise ValueError(f"Invalid GPU interval at frame {frames}")
             groups.setdefault((profile, work), []).append(phases)
+            if clock:
+                gpu.setdefault((profile, work), []).append(int(match[14]))
             if lap == 4 and not hold:
                 window.append(sum(phases[2:5]))
                 if len(window) == 30:
@@ -119,12 +131,20 @@ def summarize(text):
                 entry["submit_to_wait_p95_ns"] = active[(95*n-1)//100]
                 for key, column in zip(PHASES, zip(*rows), strict=True):
                     entry[key + "_median_ns"] = median(column)
+                if clock:
+                    times = sorted(gpu[name, work])
+                    entry.update(gpu_median_ns=median(times), gpu_p95_ns=times[(95*n-1)//100],
+                                 gpu_max_ns=times[-1])
                 results.append(entry)
             groups.clear()
+            gpu.clear()
     if frames != passes * 600 or len(durations) != passes or replaced != passes:
         raise ValueError("Incomplete graphics run")
-    return dict(title=title, revision=revision, frames=frames, samples=frames * 3,
-                passes=durations, workloads=results)
+    result = dict(title=title, revision=revision, frames=frames, samples=frames * 3,
+                  passes=durations, workloads=results)
+    if clock:
+        result["gpu_clock"] = dict(bits=int(clock[0][0]), period_ns=float(clock[0][1]))
+    return result
 
 
 def write_csv(path, result):

@@ -24,6 +24,95 @@ static_assert([] {
     return sizeof(loads) / sizeof(*loads) == 12;
 }());
 
+// GPU time of the render pass. Both drivers sleep in 1 ms steps after a short
+// spin on the completion marker, so CPU intervals cannot resolve GPU cost.
+struct GpuClock
+{
+    VkQueryPool pool{};
+    uint32_t bits{};
+    double period{};
+    PFN_vkDestroyQueryPool DestroyQueryPool{};
+    PFN_vkCmdResetQueryPool CmdResetQueryPool{};
+    PFN_vkCmdWriteTimestamp CmdWriteTimestamp{};
+    PFN_vkGetQueryPoolResults GetQueryPoolResults{};
+
+    // The counter may wrap at the advertised width.
+    static constexpr uint64_t ns(uint64_t begin, uint64_t end, uint32_t bits, double period)
+    {
+        const uint64_t mask = bits >= 64 ? UINT64_MAX : (uint64_t(1) << bits) - 1;
+        return uint64_t(double((end - begin) & mask) * period);
+    }
+
+    VkResult create(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, VkPhysicalDevice gpu,
+                    PFN_vkGetDeviceProcAddr get, VkDevice device, uint32_t family, std::FILE *log)
+    {
+        auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+            lookup(instance, "vkGetPhysicalDeviceProperties"));
+        auto families = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+            lookup(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+        auto CreateQueryPool =
+            reinterpret_cast<PFN_vkCreateQueryPool>(get(device, "vkCreateQueryPool"));
+        DestroyQueryPool =
+            reinterpret_cast<PFN_vkDestroyQueryPool>(get(device, "vkDestroyQueryPool"));
+        CmdResetQueryPool =
+            reinterpret_cast<PFN_vkCmdResetQueryPool>(get(device, "vkCmdResetQueryPool"));
+        CmdWriteTimestamp =
+            reinterpret_cast<PFN_vkCmdWriteTimestamp>(get(device, "vkCmdWriteTimestamp"));
+        GetQueryPoolResults =
+            reinterpret_cast<PFN_vkGetQueryPoolResults>(get(device, "vkGetQueryPoolResults"));
+        if (!properties || !families || !CreateQueryPool || !DestroyQueryPool ||
+            !CmdResetQueryPool || !CmdWriteTimestamp || !GetQueryPoolResults)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        VkPhysicalDeviceProperties props{};
+        properties(gpu, &props);
+        VkQueueFamilyProperties list[16]{};
+        uint32_t count = 16;
+        families(gpu, &count, list);
+        if (family < count)
+            bits = list[family].timestampValidBits;
+        period = double(props.limits.timestampPeriod);
+        record(log, "gpu-clock bits=%u period_ns=%.3f", bits, period);
+        if (!bits || !(period > 0))
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        VkQueryPoolCreateInfo ci{};
+        ci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        ci.queryCount = 2;
+        return CreateQueryPool(device, &ci, nullptr, &pool);
+    }
+
+    void begin(VkCommandBuffer cmd) const
+    {
+        CmdResetQueryPool(cmd, pool, 0, 2);
+        CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, 0);
+    }
+
+    void end(VkCommandBuffer cmd) const
+    {
+        CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, 1);
+    }
+
+    // Call after the frame's fence. A missing result is an error, never a wait.
+    VkResult read(VkDevice device, uint64_t &out) const
+    {
+        uint64_t value[2]{};
+        const auto rc = GetQueryPoolResults(device, pool, 0, 2, sizeof(value), value,
+                                            sizeof(value[0]), VK_QUERY_RESULT_64_BIT);
+        if (rc == VK_SUCCESS)
+            out = ns(value[0], value[1], bits, period);
+        return rc;
+    }
+
+    void release(VkDevice device)
+    {
+        if (pool)
+            DestroyQueryPool(device, pool, nullptr);
+        pool = {};
+    }
+};
+static_assert(GpuClock::ns(5, 9, 64, 10.0) == 40);
+static_assert(GpuClock::ns((uint64_t(1) << 36) - 1, 2, 36, 10.0) == 30);
+
 struct GraphicsRun
 {
     static constexpr unsigned passes = 5;
@@ -67,15 +156,16 @@ struct GraphicsRun
         peak = window = 0;
     }
 
-    void sample(std::FILE *log, unsigned frame)
+    void sample(std::FILE *log, unsigned frame, uint64_t gpu)
     {
         const auto &l = load(frame);
         record(log, "gfx pass=%u frame=%u profile=%s draws=%u triangles=%u layers=%u loops=%u "
-                    "acquire=%llu record=%llu submit=%llu present=%llu wait=%llu verify=%llu",
+                    "acquire=%llu record=%llu submit=%llu present=%llu wait=%llu verify=%llu gpu=%llu",
                pass, frame, l.name, l.draws, 2 * l.grid * l.grid * l.layers, l.layers, l.loops,
                (unsigned long long)times[Acquire], (unsigned long long)times[Record],
                (unsigned long long)times[Submit], (unsigned long long)times[Present],
-               (unsigned long long)times[Wait], (unsigned long long)times[Verify]);
+               (unsigned long long)times[Wait], (unsigned long long)times[Verify],
+               (unsigned long long)gpu);
         ramp(frame);
     }
 };
