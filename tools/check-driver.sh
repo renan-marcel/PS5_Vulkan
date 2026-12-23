@@ -612,19 +612,20 @@ run_test() {
 }
 
 # The direct PC build of one test.
+host_math=(-lm)
 build_direct() {
     local test=$1
     gcc "${flags[@]}" -DPS5VK_TEST_DIRECT -c "$tests_dir/vk_${test}_test.c" -o "$work/${test}_direct.o"
     g++ -o "$work/${test}_direct" "$work/${test}_direct.o" "$work/ps5vk_triangle.o" \
         "$work/ps5vk_compute.o" \
         -Wl,--whole-archive "$driver/host/libps5vk.a" "$runtime/lib/libvk_runtime.a" -Wl,--no-whole-archive \
-        "$driver/host/ps5_host.o" "$driver/host/agc_host.o" "$host_writer" "$host_psbc" -pthread -lm
+        "$driver/host/ps5_host.o" "$driver/host/agc_host.o" "$host_writer" "$host_psbc" -pthread "${host_math[@]}"
 }
 
 echo "== PC, through the Vulkan loader ($loader)"
 for test in "${tests[@]}"; do
     gcc "${flags[@]}" "$tests_dir/vk_${test}_test.c" "$work/ps5vk_triangle.o" \
-        "$work/ps5vk_compute.o" -o "$work/${test}_loader" "$loader"
+        "$work/ps5vk_compute.o" -o "$work/${test}_loader" "$loader" "${host_math[@]}"
     record "$test loader" run_test "$test" loader env \
         VK_DRIVER_FILES="$driver/host/ps5vk_icd.x86_64.json" VK_LOADER_LAYERS_DISABLE='~all~' \
         "$work/${test}_loader"
