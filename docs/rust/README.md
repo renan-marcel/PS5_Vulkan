@@ -50,6 +50,27 @@ e os [resultados finais](RUST_PROGRESS.md). O preenchimento do ps5vk ocorre
 na CPU durante a submissão. Para avaliar uma otimização, compare mediana
 e p95 do mesmo caminho e driver, mantendo a fila e os hashes das leituras.
 
+## Comparar as medições
+
+Com o coletor a partir de 7db2537 e o manifesto 1.0.0 no repositório,
+uma coleta completa de PPSA99040 ou PPSA99041 também gera `comparison.md`
+e `comparison.json`. O relatório compara o mesmo título com a base. Para
+reproduzi-lo a partir de um log existente na raiz do clone, execute
+
+```bash
+python3 tools/rust_metrics.py vulkan-init.txt --baseline docs/rust/RUST_1_0_0_MANIFEST.json
+```
+
+O delta é a variação percentual em relação à base. Uma fase ausente na base
+ou com denominador zero recebe um traço. Confira as revisões e o driver antes
+de atribuir uma variação a uma alteração de código. O nome `allocated` no
+log representa a capacidade das duas alocações por caminho, inclusive quando
+reutilizadas. A partir de 97edfd3, os tempos cobrem preparação dos buffers,
+comandos e fence, submissão, espera, mapeamento, verificação e limpeza por
+amostra. `residual` cobre o intervalo entre a submissão e o início da espera.
+`other` agrega tudo fora de submissão e espera. Veja as
+[medições e limites](RUST_PROGRESS.md#2026-12-23--reutilização-de-recursos-e-escolha-de-resolução).
+
 ## Validar uma nova versão do SDK
 
 1. Preserve o manifesto anterior. O SDK C do teste é `b83202b` e a verificação

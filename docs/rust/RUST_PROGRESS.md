@@ -203,3 +203,60 @@ hashes dos binários e passou dez pares de consulta e transferência.
 Os quatro FSELF tiveram zero erros estáticos. Para reproduzir, siga os
 [passos da candidata](RUST_REFERENCE.md#reprodução) em `b56cb09` e inclua
 `bash tools/rust-radv.sh /radv radv-present` nessa mesma revisão.
+
+## 2026-12-23 — Reutilização de recursos e escolha de resolução
+
+Os [13 registros de console](RUST_OPTIMIZATIONS.csv) ligam cada execução
+ao executável e ao log pelo SHA-256. Os drivers têm os mesmos hashes do
+[manifesto 1.0.0](RUST_1_0_0_MANIFEST.json). A série usa o SDK C b83202b,
+a referência Rust v1.1.0 e Mesa 1ba9874. Cada lançamento pelo PS5Launcher
+foi confirmado pelo PS5Debug em primeiro plano e encerrado após a coleta.
+
+### Transferências de 4096 bytes
+
+Mediana Rust em microssegundos de 100 pares após o primeiro uso e cinco
+pares de aquecimento. As colunas do CSV usam nanossegundos. Na etapa 5
+as colunas das fases contêm medianas. A etapa 5 executou novamente os
+binários da etapa 4 com o coletor 7db2537.
+
+| Etapa | Mudança acumulada | ps5vk | RADV debug |
+| --- | --- | ---: | ---: |
+| Base | b56cb09 · recursos novos por amostra | 73,851 | 133,068 |
+| 1 | f46bd88 · dois buffers por caminho | 13,912 | 75,0535 |
+| 2 | 11dbb21 · reutilização de pool, command buffer e fence | 11,547 | 36,084 |
+| 3 | 97edfd3 · relógio por fase | 14,834 | 39,772 |
+| 4 | 10080b8 · ordem alternada | 14,794 | 39,4515 |
+| 5 | 10080b8 · repetição com relatório automático | 14,594 | 39,451 |
+
+Nas dez baterias, PPSA99041 e PPSA99040 passaram 256/256. As 384 leituras
+por bateria coincidiram com o lavapipe e o hash de referência. O p95 Rust
+na repetição foi 16,118 µs no ps5vk e 46,347 µs no RADV debug. A mediana
+C++ foi 14,674 e 39,5315 µs, respectivamente. A instrumentação acrescenta
+chamadas ao relógio e a ordem alterna quem começa 50 vezes por caminho.
+O padrão verificado é constante. Quando Rust começa, compara com a última
+página validada pelo controle C++.
+
+A otimização se aplica ao benchmark de transferência do consumidor.
+A bateria geral continua exercitando criação e destruição por caso.
+A medição exclui a limpeza preventiva das duas regiões coerentes entre
+amostras e a destruição final dos recursos retidos. O primeiro uso inclui
+a criação. A mediana mede o custo com recursos disponíveis. Os percentuais
+não estimam ganho de FPS ou tempo total da aplicação. O preenchimento do
+ps5vk continua na CPU. A etapa 1 também alterou o tempo de vida dos buffers,
+por isso não permite separar o custo da alocação do custo da liberação.
+
+### Etapa 6 · Apresentação em 2b50c3c
+
+| Título | Driver | Preferência | Modo utilizado |
+| --- | --- | --- | --- |
+| PPSA99043 | ps5vk | 1920×1080 | 3840×2160 alternativo |
+| PPSA99042 | RADV debug | 1920×1080 | 1920×1080 |
+| PPSA99044 | ps5vk | 3840×2160 | 3840×2160 |
+
+Cada execução completou 600 quadros em 9981 ms, 1800 amostras e uma
+recriação em FIFO a 59,940 Hz. O PPSA99043 agora escolhe outro modo
+anunciado quando o preferido falta. O ps5vk só anunciou 4K neste console.
+O seletor aceita 1080p ou 4K entre 59 e 61 Hz e prioriza a resolução
+preferida seguida da frequência mais próxima de 60 Hz. Sem modo compatível,
+preserva o erro de configuração. O host passou dez rodadas de regressão
+incluindo a seleção simulada, 256 casos e 600 quadros por rodada.

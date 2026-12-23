@@ -26,6 +26,10 @@ The [1.0.0 manifest](docs/rust/RUST_1_0_0_MANIFEST.json) identifies the tested
 application, SDK and Mesa revisions. These targeted checks do not establish
 Khronos conformance or compatibility with newer SDK revisions.
 
+[Subsequent PS5 measurements](docs/rust/RUST_PROGRESS.md#2026-12-23--reutilização-de-recursos-e-escolha-de-resolução)
+cover transfer resource reuse, alternating C++/Rust pairs and display mode
+selection. PPSA99043 now falls back to 4K when the driver only exposes 4K.
+
 This repository builds Vulkan drivers for the PS5's GPU, together with the probe
 harness that proves, one capability at a time on real hardware, what that GPU
 actually does. The driver going forward is **RADV**, Mesa's Vulkan driver for AMD

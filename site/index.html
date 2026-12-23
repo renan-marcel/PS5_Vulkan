@@ -66,7 +66,7 @@ small{color:var(--muted)}
 </svg>
 </header>
 <section id="resultados">
-<div class="row"><h2>Testes no console</h2><div id="drivers" hidden>
+<div class="row"><h2>Referência 1.0.0 no PS5</h2><div id="drivers" hidden>
 <button aria-pressed="true" data-driver="radv">RADV debug</button>
 <button aria-pressed="false" data-driver="ps5vk">ps5vk</button>
 </div></div>
@@ -82,6 +82,13 @@ small{color:var(--muted)}
 </div></div>
 <p>Os testes cobrem cargas específicas e não certificam conformidade Vulkan. A mediana de transferência inclui alocação, espera, verificação e limpeza para 4.096 bytes.</p>
 <a href="manifest.json">Manifesto JSON</a> · <a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/rust/RUST_PROGRESS.md">Histórico dos testes</a>
+</section>
+<section>
+<span class="label">Após a versão 1.0.0</span>
+<h2>Reutilização de recursos</h2>
+<p>Com buffers, pools e fences reutilizados, a mediana da transferência Rust de 4.096 bytes foi de 14,594 µs no ps5vk e 39,451 µs no RADV debug. A medição exclui a limpeza preventiva e a liberação final dos recursos.</p>
+<p>O PPSA99043 passou a selecionar 4K quando o ps5vk não oferece 1080p. O título completou 600 quadros no modo alternativo.</p>
+<a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/rust/RUST_PROGRESS.md#2026-12-23--reutilização-de-recursos-e-escolha-de-resolução">Ver método e resultados →</a>
 </section>
 <section id="guias"><h2>Guias de desenvolvimento</h2>
 <div class="cards">
