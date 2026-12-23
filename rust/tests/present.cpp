@@ -47,6 +47,15 @@ int32_t step(void *ctx, uint32_t op, uint32_t frame, uint64_t timeout)
 }
 int main()
 {
+    PresentationMode hd{1920};
+    assert(!hd.consider(1920, 1080, 30000) && !hd.consider(1280, 720, 60000));
+    assert(!hd.width && hd.consider(3840, 2160, 59940));
+    assert(hd.width == 3840 && hd.height == 2160);
+    assert(hd.consider(1920, 1080, 59940) && hd.consider(1920, 1080, 60000));
+    assert(!hd.consider(3840, 2160, 60000) && !hd.consider(1920, 1080, 61000));
+    PresentationMode uhd{3840};
+    assert(uhd.consider(1920, 1080, 60000) && uhd.consider(3840, 2160, 59940));
+    assert(!uhd.consider(3840, 1080, 60000) && !uhd.consider(3840, 2160, 120000));
     Mock ok{};
     assert(ps5vk_present(nullptr, step) == -1 && ps5vk_present(&ok, nullptr) == -1);
     assert(ps5vk_present(&ok, step) == 0 && ok.frames == 600 && ok.waits == 600 &&

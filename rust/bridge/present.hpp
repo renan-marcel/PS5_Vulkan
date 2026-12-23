@@ -75,7 +75,13 @@ struct Presentation
     uint64_t start{};
     bool keep{};
     Offscreen render{base, types, 0, 3};
-    static constexpr uint32_t w = Offscreen::width(), h = Offscreen::height();
+#ifdef HOST_PRESENT
+    uint32_t w = 320, h = 180;
+#elif defined(PS5VK_PRESENT_4K)
+    uint32_t w = 3840, h = 2160;
+#else
+    uint32_t w = 1920, h = 1080;
+#endif
     PFN_vkDestroySurfaceKHR DestroySurfaceKHR{};
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR GetPhysicalDeviceSurfaceCapabilitiesKHR{};
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR GetPhysicalDeviceSurfaceSupportKHR{};
@@ -137,9 +143,20 @@ struct Presentation
         WSI_CHECK(GetPhysicalDeviceDisplayPropertiesKHR(gpu, &n, &display));
         if (n != 1)
             return VK_ERROR_INITIALIZATION_FAILED;
-        VkDisplayModePropertiesKHR modes[16]{};
-        n = 16;
-        WSI_CHECK(GetDisplayModePropertiesKHR(gpu, display.display, &n, modes));
+        WSI_CHECK(GetDisplayModePropertiesKHR(gpu, display.display, &n, nullptr));
+        if (!n)
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        auto *modes = static_cast<VkDisplayModePropertiesKHR *>(
+            std::calloc(n, sizeof(VkDisplayModePropertiesKHR)));
+        if (!modes)
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        auto result = GetDisplayModePropertiesKHR(gpu, display.display, &n, modes);
+        if (result != VK_SUCCESS)
+        {
+            std::free(modes);
+            return result;
+        }
+        PresentationMode choice{w};
         VkDisplaySurfaceCreateInfoKHR ci{};
         ci.sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR;
         for (unsigned i = 0; i < n; ++i)
@@ -147,12 +164,17 @@ struct Presentation
             auto params = modes[i].parameters;
             record(base.log, "mode %ux%u refresh_mHz=%u", params.visibleRegion.width,
                    params.visibleRegion.height, params.refreshRate);
-            if (params.visibleRegion.width == w && params.visibleRegion.height == h &&
-                params.refreshRate >= 59000 && params.refreshRate <= 61000)
+            if (modes[i].displayMode && choice.consider(params.visibleRegion.width,
+                                                       params.visibleRegion.height, params.refreshRate))
                 ci.displayMode = modes[i].displayMode;
         }
+        std::free(modes);
         if (!ci.displayMode)
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        record(base.log, "selected %ux%u refresh_mHz=%u preferred=%ux%u fallback=%d",
+               choice.width, choice.height, choice.refresh, w, h, int(w != choice.width));
+        w = choice.width;
+        h = choice.height;
         ci.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         ci.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
         ci.imageExtent = {w, h};
@@ -254,7 +276,7 @@ struct Presentation
             ++replaced;
         }
         chain = next;
-        render = Offscreen{base, types, 0, 3};
+        render = Offscreen{base, types, 0, 3, w, h};
         if (!render.load(get))
             return VK_ERROR_INITIALIZATION_FAILED;
         count = limit;
@@ -345,8 +367,8 @@ struct Presentation
             regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             regions[i].imageExtent = {1, 1, 1};
         }
-        regions[1].imageOffset = {w / 2, h / 2, 0};
-        regions[2].imageOffset = {w - 1, h - 1, 0};
+        regions[1].imageOffset = {int32_t(w / 2), int32_t(h / 2), 0};
+        regions[2].imageOffset = {int32_t(w - 1), int32_t(h - 1), 0};
         render.CmdCopyImageToBuffer(t.cmd, barrier.image, barrier.newLayout, t.buffers[1], 3,
                                     regions);
         WSI_CHECK(t.invoke(HOST_BARRIER, 0, 0, io));

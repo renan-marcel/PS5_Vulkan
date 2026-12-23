@@ -8,34 +8,9 @@ struct Offscreen
     uint32_t types, color;
     uint32_t kind;
 #ifdef RUST_PRESENT
-#ifdef HOST_PRESENT
-    static constexpr uint32_t width()
-    {
-        return 320;
-    }
-    static constexpr uint32_t height()
-    {
-        return 180;
-    }
-#elif defined(PS5VK_PRESENT_4K)
-    static constexpr uint32_t width()
-    {
-        return 3840;
-    }
-    static constexpr uint32_t height()
-    {
-        return 2160;
-    }
-#else
-    static constexpr uint32_t width()
-    {
-        return 1920;
-    }
-    static constexpr uint32_t height()
-    {
-        return 1080;
-    }
-#endif
+    uint32_t extentWidth{}, extentHeight{};
+    uint32_t width() const { return extentWidth; }
+    uint32_t height() const { return extentHeight; }
     static constexpr VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
     static constexpr uint32_t bytes = 12;
 #else
