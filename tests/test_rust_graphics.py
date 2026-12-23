@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import sys
 import unittest
+import tempfile
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from rust_batch import collect_graphics
 from rust_graphics import PROFILES, summarize
 
 
@@ -49,6 +52,22 @@ class GraphicsTests(unittest.TestCase):
         self.assertEqual(stopped[0]["loops"], 32)
         with self.assertRaises(ValueError):
             summarize(fixture(5).replace("loops=512", "loops=1024", 1))
+
+    @patch("rust_batch.time.sleep")
+    def test_collect(self, sleep):
+        remote = Mock(title="PPSA99044")
+        remote.transfer.side_effect = [b"in progress", fixture(5).encode(), b"callback\nresult=OK"]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            collect_graphics(remote, out, "a" * 40, 60)
+            sleep.assert_called_once()
+            self.assertEqual(len((out / "graphics.csv").read_text().splitlines()), 44)
+            remote.transfer.side_effect = [fixture().encode()]
+            with self.assertRaises(ValueError):
+                collect_graphics(remote, out, "b" * 40, 0)
+            remote.transfer.side_effect = [b"in progress"]
+            with self.assertRaises(TimeoutError):
+                collect_graphics(remote, out, "a" * 40, 0)
 
     def test_reject_partial_or_corrupt(self):
         text = fixture()

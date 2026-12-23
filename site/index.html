@@ -39,8 +39,11 @@ small{color:var(--muted)}
 #detail{max-width:none;font-size:15px}
 [hidden]{display:none}
 @media(max-width:760px){.hero,.cards{grid-template-columns:1fr}.hero{padding:34px 0}svg{max-height:200px;margin-top:20px}nav{gap:12px;font-size:14px}article{padding:16px}nav b{width:100%}}
+select{color:inherit;font:inherit;background:#111e29;border:1px solid #556578;border-radius:6px;padding:10px;max-width:100%}
+#workload:not([hidden]){display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+#workload label{display:grid;gap:6px;max-width:100%}
 </style>
-<nav aria-label="Principal"><b><i>◈</i> PS5 Vulkan</b><a href="#resultados">Resultados</a><a href="#guias">Guias</a><a href="https://github.com/renan-marcel/PS5_Vulkan">GitHub ↗</a></nav>
+<nav aria-label="Principal"><b><i>◈</i> PS5 Vulkan</b><a href="#carga">Benchmarks</a><a href="#resultados">Resultados</a><a href="#guias">Guias</a><a href="https://github.com/renan-marcel/PS5_Vulkan">GitHub ↗</a></nav>
 <main>
 <header class="hero">
 <div>
@@ -65,6 +68,25 @@ small{color:var(--muted)}
 <g fill="#a4ffdf"><circle cx="130" cy="115" r="4"/><circle cx="222" cy="61" r="4"/><circle cx="272" cy="126" r="4"/></g></g>
 </svg>
 </header>
+<section id="carga">
+<span class="label">Testes de carga / PS5</span>
+<h2>Quanto custa um quadro?</h2>
+<p>Explore 3.000 quadros por driver. As resoluções diferem entre os dois testes. Compare os níveis de carga dentro de cada execução.</p>
+<div id="workload" hidden>
+<label>Driver e resolução<select id="gpu"><option value="PPSA99042">RADV debug · 1080p</option><option value="PPSA99044">ps5vk · 4K</option></select></label>
+<label>Rodada e perfil<select id="profile"></select></label>
+</div>
+<div id="measurement" hidden aria-live="polite">
+<div class="cards">
+<article>Mediana<strong id="cost"></strong><small>Submissão, apresentação e espera</small></article>
+<article>Percentil 95<strong id="tail"></strong><small>Mesmo intervalo de medição</small></article>
+<article>Quadros avaliados<strong id="count"></strong><small id="iterations"></small></article>
+</div>
+<p id="load"></p>
+</div>
+<p>Os intervalos são medidos na CPU e excluem a aquisição da imagem. A rodada adaptativa aumenta o trabalho por pixel até manter um nível de carga sustentado.</p>
+<a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/rust/GRAPHICS_BENCHMARKS.md">Como reproduzir →</a> · <a href="graphics.csv">Resultados CSV</a>
+</section>
 <section id="resultados">
 <div class="row"><h2>Referência 1.0.0 no PS5</h2><div id="drivers" hidden>
 <button aria-pressed="true" data-driver="radv">RADV debug</button>
@@ -101,6 +123,39 @@ small{color:var(--muted)}
 <script>
 const el = id => document.getElementById(id);
 const micros = ns => (ns / 1000).toLocaleString('pt-BR', {minimumFractionDigits:3}) + ' µs';
+async function graphics() {
+  const response = await fetch('graphics.csv');
+  if (!response.ok) throw Error('graphics');
+  // This numeric export uses fixed ASCII identifiers and no quoted fields.
+  const [head, ...lines] = (await response.text()).trim().split(/\r?\n/);
+  const fields = head.split(',');
+  const rows = lines.map(line => Object.fromEntries(line.split(',').map((v,i) => [fields[i], v])));
+  const ms = v => (Number(v)/1e6).toLocaleString('pt-BR', {maximumFractionDigits:3}) + ' ms';
+  const gpu = el('gpu'), profile = el('profile');
+  function display() {
+    const row = rows[Number(profile.value)];
+    el('cost').textContent = ms(row.submit_to_wait_median_ns);
+    el('tail').textContent = ms(row.submit_to_wait_p95_ns);
+    el('count').textContent = row.frames;
+    el('iterations').textContent = row.loops + ' iterações por fragmento';
+    el('load').textContent = row.draws + ' chamadas de desenho · ' +
+      Number(row.triangles).toLocaleString('pt-BR') + ' triângulos · ' + row.layers + ' camadas por quadro';
+  }
+  function refresh() {
+    profile.replaceChildren();
+    rows.forEach((r,i) => {
+      if (gpu.value === r.title) profile.add(new Option((Number(r.lap)+1) + ' / ' +
+        r.profile + (r.profile === 'adaptive' ? ' × ' + r.loops : ''), String(i)));
+    });
+    profile.selectedIndex = profile.length - 1;
+    display();
+  }
+  gpu.onchange = refresh;
+  profile.onchange = display;
+  refresh();
+  el('workload').hidden = el('measurement').hidden = false;
+}
+graphics().catch(() => { el('measurement').hidden = true; });
 async function start() {
   const response = await fetch('manifest.json');
   if (!response.ok) throw Error('manifest');

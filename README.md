@@ -11,6 +11,15 @@ includes a Rust reference application, a C++ control and tools for comparing
 both drivers on the same workloads. Start with the [host tests](docs/TESTING.md)
 or [build the Rust examples on Linux](docs/rust/README.md) without a console.
 
+## Graphics benchmarks
+
+The optional [stress suite](docs/rust/GRAPHICS_BENCHMARKS.md) exercises
+draw calls, geometry, alpha blending and fragment math. Each driver runs
+3,000 frames, including a sustained mixed workload and an adaptive shader
+test. Explore the [interactive results](https://renan-marcel.github.io/PS5_Vulkan/#carga)
+or download the [per-profile CSV](docs/rust/GRAPHICS_RESULTS.csv).
+Frame times use the host clock. The console runs use different resolutions.
+
 ## Rust reference 1.0.0
 
 | Driver | Reported API | PS5 batch | Verified presentation |

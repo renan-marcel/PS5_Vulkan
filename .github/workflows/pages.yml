@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'docs/rust/GRAPHICS_RESULTS.csv'
       - 'docs/rust/RUST_1_0_0_MANIFEST.json'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -30,6 +31,7 @@ jobs:
         run: |
           mkdir _site
           cp site/index.html _site/
+          cp docs/rust/GRAPHICS_RESULTS.csv _site/graphics.csv
           cp docs/rust/RUST_1_0_0_MANIFEST.json _site/manifest.json
           python3 -m json.tool _site/manifest.json >/dev/null
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

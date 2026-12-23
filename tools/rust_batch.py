@@ -16,6 +16,7 @@ from rust_metrics import comparison, markdown, summarize
 
 TITLE = "PPSA99032"
 EXTENDED = "PPSA99033"
+PRESENTATION = ("PPSA99042", "PPSA99044")
 REFERENCES = ("PPSA99040", "PPSA99041")
 EXTENDED_TITLES = (EXTENDED, "PPSA99037", *REFERENCES)
 QUEUE = "rust-queue.txt"
@@ -183,6 +184,33 @@ def collect(remote, out, revision):
     print(len(jobs), "cases verified")
 
 
+def collect_graphics(remote, out, revision, seconds):
+    from rust_graphics import summarize as graphics_summary, write_csv
+
+    deadline = time.monotonic() + seconds
+    while True:
+        data = remote.transfer("vulkan-init.txt")
+        if data.rstrip().endswith((b"result=OK", b"result=FAIL")):
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            (out / "vulkan-init.txt").write_bytes(data)
+            raise TimeoutError("Graphics run incomplete")
+        time.sleep(min(2, remaining))
+    (out / "vulkan-init.txt").write_bytes(data)
+    report = graphics_summary(data.decode("utf-8"))
+    if report["revision"] != revision or report["title"] != remote.title:
+        raise ValueError("Unexpected graphics title or revision")
+    probe = remote.transfer("rust-probe.txt")
+    (out / "rust-probe.txt").write_bytes(probe)
+    if not probe.rstrip().endswith(b"\nresult=OK"):
+        raise ValueError("Rust callback failed")
+    report["log_sha256"] = digest(data)
+    (out / "graphics.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    write_csv(out / "graphics.csv", report)
+    print(report["frames"], "frames verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="Rust runner build folder")
@@ -194,10 +222,15 @@ def main():
     if args.wait is not None and args.wait <= 0:
         parser.error("--wait must be positive")
     build = args.build.resolve()
-    titles = [t for t in (TITLE, *EXTENDED_TITLES) if (build / "artifacts" / t).is_dir()]
+    titles = [t for t in (TITLE, *EXTENDED_TITLES, *PRESENTATION) if (build / "artifacts" / t).is_dir()]
     if len(titles) != 1:
         raise ValueError("Expected exactly one Rust runner package")
     title = titles[0]
+    if title in PRESENTATION:
+        if args.queue:
+            parser.error("Presentation titles do not consume batch queues")
+        if not args.update and not (build / "reports/host-present/graphics.json").is_file():
+            parser.error("Expected a validated stress build")
     root = build / "artifacts" / title
     param = "sce_sys/param.json"
     if json.loads((root / param).read_bytes())["titleId"] != title:
@@ -226,6 +259,8 @@ def main():
                     if changed:
                         remote.transfer(name, data)
                     print(digest(data), name, "updated" if changed else "same", file=log, flush=True)
+        elif title in PRESENTATION:
+            collect_graphics(remote, out, revision, args.wait or 0)
         elif args.queue:
             data = args.queue.read_bytes()
             parse_queue(data, title in EXTENDED_TITLES)

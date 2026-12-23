@@ -260,3 +260,33 @@ O seletor aceita 1080p ou 4K entre 59 e 61 Hz e prioriza a resolução
 preferida seguida da frequência mais próxima de 60 Hz. Sem modo compatível,
 preserva o erro de configuração. O host passou dez rodadas de regressão
 incluindo a seleção simulada, 256 casos e 600 quadros por rodada.
+
+## 2026-12-23 — Benchmarks gráficos no console
+
+Os [perfis de carga](GRAPHICS_BENCHMARKS.md) passaram no PS5 com a revisão
+`758b94ce9d590a70173b87c1a7caa58a6e32145e`. O [CSV](GRAPHICS_RESULTS.csv)
+contém 82 linhas de resultados por título, rodada e nível. Os modos de
+apresentação comuns foram restaurados nos títulos após os testes.
+
+| Título e driver | Modo FIFO | FPS da carga combinada fixa | FPS da rodada adaptativa | Nível final | Quadros nesse nível | Mediana / p95 no nível final |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| PPSA99042 RADV debug | 1920×1080 | 59,946 | 22,845 | 512 | 480 | 47,898 / 48,053 ms |
+| PPSA99044 ps5vk | 3840×2160 | 59,940 | 21,417 | 128 | 540 | 47,702 / 47,801 ms |
+
+Cada execução final teve 3.000 quadros, 9.000 verificações de pixels e
+cinco recriações de swapchain. O PS5Launcher iniciou e encerrou os títulos.
+O PS5Debug confirmou os processos 150 e 151. A rodada adaptativa inclui
+os níveis de subida. A mediana e o p95 cobrem apenas submissão, apresentação
+e espera no nível final. O teste usa tamanhos de imagem distintos e não
+estabelece qual driver seria mais rápido na mesma resolução.
+
+Na bateria preliminar 36e1d0f, ambos os drivers completaram 2.400 quadros,
+inclusive a rodada combinada a aproximadamente 60 FPS. Essa observação
+motivou a quinta rodada adaptativa na revisão final. Os dois builds finais
+também completaram a sequência de 3.000 quadros em lavapipe e passaram na
+inspeção FSELF com zero erros.
+
+| Título | SHA-256 do executável | SHA-256 do log |
+| --- | --- | --- |
+| PPSA99042 | `a72f76b002f8d312c867195203e35d9a69397edfb2530d9a6925904fd6c89828` | `78763e6cafba3c64a7e07c160b9442d52f4794e82d599938db8eff1d5869c1df` |
+| PPSA99044 | `204b48dc1ced57b213c5e7e715a8aec76f617e4206e4e63aed93148bcc4782c9` | `f361d5692f2f484d5fcf2342990f2d61ffba6a6653c4ecf7a282bb7e6af9c3db` |

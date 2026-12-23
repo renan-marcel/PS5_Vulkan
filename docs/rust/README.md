@@ -5,6 +5,12 @@ um controle C++ usando o mesmo driver. Veja o [manifesto](RUST_1_0_0_MANIFEST.js
 para conferir revisões, hashes e tempos em nanossegundos. A versão 1.0.0
 identifica o consumidor. RADV anuncia Vulkan 1.4 e ps5vk anuncia 1.1.
 
+## Benchmarks gráficos
+
+Veja a [bateria de carga](GRAPHICS_BENCHMARKS.md) para executar os testes
+de desenho, geometria, transparência e cálculo por fragmento. Consulte os
+[resultados por perfil](GRAPHICS_RESULTS.csv) e o [registro de hardware](RUST_PROGRESS.md).
+
 ## Executar no Linux sem console
 
 Use Linux x86-64 com Git, Bash, Rust 1.91.1, Clippy, rustfmt, Clang e LLVM 19,

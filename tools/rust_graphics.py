@@ -127,6 +127,13 @@ def summarize(text):
                 passes=durations, workloads=results)
 
 
+def write_csv(path, result):
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=result["workloads"][0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(result["workloads"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -138,10 +145,7 @@ def main():
     if args.csv:
         if args.csv.resolve() == args.log.resolve():
             parser.error("CSV must not overwrite the input log")
-        with args.csv.open("w", encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=result["workloads"][0], lineterminator="\n")
-            writer.writeheader()
-            writer.writerows(result["workloads"])
+        write_csv(args.csv, result)
     print(json.dumps(result, indent=2))
 
 
