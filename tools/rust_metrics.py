@@ -18,10 +18,11 @@ PHASES = ("setup", "commands", "map", "verify", "cleanup", "residual")
 def summarize(text):
     lines = text.splitlines()
     builds = [line for line in lines if line.startswith("reference build=")]
-    if len(builds) != 1 or not re.fullmatch(r"reference build=[a-f0-9]{40} bytes=4096 pairs=106(?: phases=1)?", builds[0]):
+    if len(builds) != 1 or not re.fullmatch(r"reference build=[a-f0-9]{40} bytes=4096 pairs=106(?: phases=1(?: order=alternating)?)?", builds[0]):
         raise ValueError("Missing reference build or unexpected workload")
     if lines[-3:] != ["begin vkDestroyInstance", "end vkDestroyInstance", "result=OK"] or "end vkDestroyDevice" not in lines:
         raise ValueError("Missing cleanup")
+    alternating = " order=alternating" in builds[0]
     rows = [line for line in lines if line.startswith("sample ")]
     if len(rows) != 212:
         raise ValueError("Expected 106 pairs")
@@ -32,7 +33,8 @@ def summarize(text):
     allocated = set()
     for i, line in enumerate(rows):
         match = SAMPLE.fullmatch(line)
-        if not match or int(match[1]) != i // 2 or match[2] != ("cpp", "rust")[i % 2]:
+        slot = (i % 2) ^ ((i // 2) % 2 if alternating else 0)
+        if not match or int(match[1]) != i // 2 or match[2] != ("cpp", "rust")[slot]:
             raise ValueError(f"Unexpected sample {i}: {line}")
         total, submit, wait, size = map(int, match.groups()[2:])
         if total <= 0 or submit + wait > total or size < 8196:
@@ -53,6 +55,8 @@ def summarize(text):
     if len(allocated) != 1:
         raise ValueError("Allocation sizes differ")
     result = {"revision": builds[0].split()[1].split("=")[1], "buffer_bytes": allocated.pop()}
+    if alternating:
+        result["order"] = "alternating"
     for name, samples in groups.items():
         result[name] = {}
         keys = ("total", "submit", "wait", "other") + (PHASES if phases else ())

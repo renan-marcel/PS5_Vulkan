@@ -24,6 +24,15 @@ class MetricTests(unittest.TestCase):
                   for i in range(106) for side in ("cpp", "rust")]
         full = detail.replace("end vkDestroyDevice", "\n".join(phases) + "\nend vkDestroyDevice")
         self.assertEqual(summarize(full)["rust"]["residual_ns"]["first"], 55)
+        alternating = full.replace("phases=1", "phases=1 order=alternating")
+        with self.assertRaises(ValueError):
+            summarize(alternating)
+        ordered = []
+        for line in alternating.splitlines():
+            if line.startswith(("sample ", "phase ")) and int(line.split()[1]) % 2:
+                line = line.replace("cpp", "tmp").replace("rust", "cpp").replace("tmp", "rust")
+            ordered.append(line)
+        self.assertEqual(summarize("\n".join(ordered))["order"], "alternating")
         for invalid in (detail, full.replace("setup=1", "setup=1000", 1),
                         full.replace("phase 0 cpp", "phase 0 rust", 1)):
             with self.assertRaises(ValueError):

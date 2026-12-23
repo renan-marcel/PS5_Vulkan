@@ -10,7 +10,7 @@ struct Sample
     uint64_t allocated{}, submit{}, wait{};
     uint64_t start{}, pool_start{}, submit_start{}, wait_end{}, mapped{}, checked{};
     bool clock_error{}, ready{}, pending{};
-    uint32_t owned{};
+    uint32_t owned{}, buffers{}, allocations{}, pools{}, commands{}, fences{};
 
     ~Sample()
     {
@@ -86,6 +86,11 @@ inline int32_t measured(void *ctx, uint32_t op, uint64_t a, uint64_t b, uint64_t
         s.mapped = s.now();
     if (rc == VK_SUCCESS)
     {
+        s.buffers += op == BUFFER;
+        s.allocations += op == ALLOCATE;
+        s.pools += op == POOL;
+        s.commands += op == COMMAND;
+        s.fences += op == FENCE;
         if (op == POOL || op == FENCE)
             s.owned |= 1u << (op == POOL ? DROP_POOL : DROP_FENCE);
         if (op == BUFFER)
@@ -103,15 +108,18 @@ inline int32_t measured(void *ctx, uint32_t op, uint64_t a, uint64_t b, uint64_t
 
 inline int32_t benchmark(const Transfer &base, uint32_t types)
 {
-    record(base.log, "reference build=%s bytes=4096 pairs=106 phases=1", FILL_REV);
+    record(base.log, "reference build=%s bytes=4096 pairs=106 phases=1 order=alternating", FILL_REV);
     uint32_t words[1024]{};
     Sample arms[2]{{base}, {base}};
     // Pair 0 is the first use, pairs 1..5 warm up, pairs 6..105 are measured.
     for (unsigned i = 0; i < 106; ++i)
     {
         uint32_t diff[3]{UINT32_MAX, 0, 0};
-        for (unsigned rust = 0; rust < 2; ++rust)
+        // Pair zero establishes the checked reference. On odd pairs Rust reads
+        // the last successful C++ page, whose expected pattern is constant.
+        for (unsigned slot = 0; slot < 2; ++slot)
         {
+            const auto rust = slot ^ (i & 1u);
             auto &s = arms[rust];
             if (s.ready && !s.clear())
                 return -1;
@@ -141,6 +149,9 @@ inline int32_t benchmark(const Transfer &base, uint32_t types)
             }
         }
     }
+    for (const auto &s : arms)
+        if (s.buffers != 2 || s.allocations != 2 || s.pools != 1 || s.commands != 1 || s.fences != 1)
+            return -1;
     record(base.log, "reuse buffers=4 allocations=4 pools=2 commands=2 fences=2 samples=212");
     return 0;
 }
