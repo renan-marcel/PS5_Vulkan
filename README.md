@@ -1,16 +1,35 @@
-# PS5Vulkan
+# PS5 Vulkan
 
-**Vulkan for the PlayStation 5: Mesa's RADV on a PS5 winsys, on its way to a
-conformant Vulkan 1.4 device; ps5vk, the first driver; and the hardware probe
-behind both.**
+[Documentation · Português](https://renan-marcel.github.io/PS5_Vulkan/) · [Getting started](#getting-started) · [Rust examples](docs/rust/README.md) · [Hardware results](docs/rust/RUST_PROGRESS.md)
 
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
-[![Tooling](https://github.com/mihawk-99/PS5_Vulkan/actions/workflows/tooling.yml/badge.svg)](https://github.com/mihawk-99/PS5_Vulkan/actions/workflows/tooling.yml)
+[![Native build](https://github.com/renan-marcel/PS5_Vulkan/actions/workflows/tooling.yml/badge.svg?branch=main)](https://github.com/renan-marcel/PS5_Vulkan/actions/workflows/tooling.yml)
+[![Rust probe](https://github.com/renan-marcel/PS5_Vulkan/actions/workflows/rust-ci.yml/badge.svg?branch=main)](https://github.com/renan-marcel/PS5_Vulkan/actions/workflows/rust-ci.yml)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+
+This fork of [Mihawk-99's PS5 Vulkan project](https://github.com/mihawk-99/PS5_Vulkan)
+includes a Rust reference application, a C++ control and tools for comparing
+both drivers on the same workloads. Start with the [host tests](docs/TESTING.md)
+or [build the Rust examples on Linux](docs/rust/README.md) without a console.
+
+## Rust reference 1.0.0
+
+| Driver | Reported API | PS5 batch | Verified presentation |
+| --- | --- | --- | --- |
+| RADV debug | Vulkan 1.4 | 256/256 · PPSA99040 | 1920×1080 · PPSA99042 |
+| ps5vk | Vulkan 1.1 | 256/256 · PPSA99041 | 3840×2160 · PPSA99044 |
+
+Each driver matched all 384 readbacks against lavapipe. Both presentation
+runs checked 600 frames, 1,800 samples and one swapchain recreation.
+The ps5vk surface exposed only 4K in this setup. Its [1080p attempt](docs/rust/RUST_REFERENCE.md)
+returned `VK_ERROR_FORMAT_NOT_SUPPORTED` before the first frame.
+The [1.0.0 manifest](docs/rust/RUST_1_0_0_MANIFEST.json) identifies the tested
+application, SDK and Mesa revisions. These targeted checks do not establish
+Khronos conformance or compatibility with newer SDK revisions.
 
 This repository builds Vulkan drivers for the PS5's GPU, together with the probe
 harness that proves, one capability at a time on real hardware, what that GPU
 actually does. The driver going forward is **RADV**, Mesa's Vulkan driver for AMD
-GPUs, built from my Mesa fork with a PS5 winsys that allocates, submits and
+GPUs, built from a pinned Mesa fork with a PS5 winsys that allocates, submits and
 presents through the console's exported AGC, kernel and VideoOut functions
 ([The RADV port](#the-radv-port)). **ps5vk**, the first driver, is a Mesa-derived
 Vulkan 1.1 implementation that programs AGC and VideoOut itself. vkQuake and
@@ -548,6 +567,14 @@ evidence. The RADV scripts build two more:
 
 ### 1. Host
 
+```bash
+git clone https://github.com/renan-marcel/PS5_Vulkan.git
+cd PS5_Vulkan
+```
+
+These steps cover the native probe. For the Rust workflow and its sibling
+repositories, use the [Rust setup guide](docs/rust/README.md).
+
 Arch/CachyOS is the supported host; `make doctor` is the authority. The short
 list:
 
@@ -695,6 +722,7 @@ Details: [configuration](docs/CONFIGURATION.md),
 
 | Document | Read it for |
 | --- | --- |
+| [Rust reference](docs/rust/README.md) · [Results](docs/rust/RUST_PROGRESS.md) | Build examples, collect batches, interpret timings and check SDK compatibility |
 | [`docs/VULKAN_PROBE_PLAN.md`](docs/VULKAN_PROBE_PLAN.md) | The top-level plan: gates, milestone map, invariants |
 | [`docs/VULKAN_PROBE_ACTIVE.md`](docs/VULKAN_PROBE_ACTIVE.md) | Volatile state: current step, next actions, last verified runs |
 | [`docs/PROBE_MILESTONES.md`](docs/PROBE_MILESTONES.md) | The M1–M4 canaries, the runner and the console tooling |
@@ -720,7 +748,7 @@ the tree.
 | [ps5-native-app-boilerplate](https://github.com/blackbearreloaded/ps5-native-app-boilerplate) | BlackBearReloaded | This repository's foundation: the PS5 ELF converter, the FSELF writer, the clean-room `libc.prx`, and the identity and packaging tooling | The base of this repository (GPL-3.0-or-later) |
 | [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk) | ps5-payload-dev (John Törnblom) | Public PS5 headers and sysroot, the `prospero-clang18`/`lld` target toolchain, and libc++ headers | Fetched, pinned to v0.42 by SHA-256 |
 | [PS5_PayloadSDK](https://github.com/mihawk-99/PS5_PayloadSDK) | Mihawk-99, on ps5-payload-dev's SDK | My fork of the payload SDK with the shared platform layer (heap, direct and executable memory, libc gaps) RADV's winsys and the titles build on | Built by `tools/setup-native-dependencies.sh` at a pinned revision |
-| [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) ([renan-marcel/PS5_Mesa](https://github.com/renan-marcel/PS5_Mesa), pinned here: + the HDR10 VideoOut WSI) | Mihawk-99, on Mesa | My Mesa fork: RADV, ACO and NIR with the PS5 winsys and VideoOut WSI | Exported at a pinned revision by `tools/build-radv.sh` from `../PS5_Mesa` |
+| [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) ([renan-marcel/PS5_Mesa](https://github.com/renan-marcel/PS5_Mesa), pinned here: + the HDR10 VideoOut WSI) | Mihawk-99, on Mesa | PS5 Mesa fork with RADV, ACO and NIR with the PS5 winsys and VideoOut WSI | Exported at a pinned revision by `tools/build-radv.sh` from `../PS5_Mesa` |
 | [ps5-payload-dev/pacbrew-repo](https://github.com/ps5-payload-dev/pacbrew-repo) | ps5-payload-dev | Optional prebuilt PS5 ports (SDL2, OpenSSL, …) for applications | Optional, pinned to v0.40.2 |
 | [opengnm-psbc](https://github.com/PS4-OpenGNM/opengnm-psbc) | PS4-OpenGNM | The Mesa-derived shader compiler (NIR + ACO) the driver links for SPIR-V, and the tree the 0.3.0 SDK patches | Fetched by the SDK's patch over its pinned revision; this project's compiler patches are re-applied on top (`tooling/psbc/`) |
 | [ps5-vulkan](https://github.com/mpereiraesaa/ps5-vulkan) | mpereiraesaa | A second native PS5 Vulkan implementation: its per-format console evidence and its reporting inventory are cross-checks for this project's audit | Reference; read, not fetched or linked |

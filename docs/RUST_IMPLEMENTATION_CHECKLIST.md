@@ -2,7 +2,7 @@
 
 **Objetivo da primeira entrega** — compilar uma aplicação de controle em C, ligar uma biblioteca Rust `no_std` ao mesmo ambiente e confirmar no PS5 que o código C recebe o valor esperado de Rust. O primeiro teste não envia comandos à GPU. O primeiro resultado gráfico será uma imagem de cor uniforme comparada com a saída C.
 
-Use este arquivo como checklist de execução. O [plano de migração](RUST_MIGRATION_PLAN.md) mantém o histórico do SDK, a arquitetura proposta e os identificadores VKR-001 a VKR-135. O [plano nativo](VULKAN_PROBE_PLAN.md) e o [registro ativo](VULKAN_PROBE_ACTIVE.md) continuam sendo as referências para o driver. Nenhum item abaixo representa um teste Rust já aprovado no Vulkan.
+Este checklist preserva o planejamento inicial. Consulte os [resultados da versão 1.0.0](rust/RUST_PROGRESS.md) para conferir o que foi executado. O [plano de migração](RUST_MIGRATION_PLAN.md) mantém o histórico do SDK, a arquitetura proposta e os identificadores VKR-001 a VKR-135. O [plano nativo](VULKAN_PROBE_PLAN.md) e o [registro ativo](VULKAN_PROBE_ACTIVE.md) continuam sendo as referências para o driver.
 
 ## 1. Decisões para começar
 
@@ -217,4 +217,4 @@ Usar um único estado entre **OK**, **Falha**, **Pulado**, **Sem suporte** e **B
 - [ ] Demonstrar a reversão ao caminho nativo sem Rust, preservando os mesmos pins e resultados de referência.
 - [ ] Verificar as licenças dos componentes distribuídos e atualizar os avisos de atribuição aplicáveis.
 
-**Próxima tarefa executável** — reproduzir P0 e registrar o primeiro controle C. Em seguida, implementar apenas VKR-001 a VKR-005. A decisão de atualizar o PayloadSDK e qualquer alteração interna no Mesa ficam fora desse primeiro PR.
+O [guia Rust](rust/README.md) descreve a reprodução dos exemplos e a validação de uma nova revisão do SDK.

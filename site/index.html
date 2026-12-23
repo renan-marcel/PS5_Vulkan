@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PS5 Vulkan — Documentação e testes no console</title>
+<meta name="description" content="Como compilar e testar Vulkan no PS5 com RADV, ps5vk e a aplicação de referência Rust.">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#303943;--mint:#78f0c2;--muted:#b4c0ca}
+body{margin:auto;padding:0 5%;max-width:1240px;background:#0b1119;color:#f3f6fa;font:17px/1.55 system-ui,sans-serif}
+a{color:var(--mint);text-underline-offset:4px}
+a:hover{color:white}
+nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+nav,footer{padding:22px 0;font-size:15px}
+nav{border-bottom:1px solid var(--line)}
+nav b{margin-right:auto}
+nav a{text-decoration:none;color:inherit}
+i{font-style:normal;color:var(--mint)}
+.hero{display:grid;grid-template-columns:1.25fr 1fr;align-items:center;padding:52px 0}
+h1,h2,h3{letter-spacing:-.04em;line-height:1.08;margin:16px 0}
+h1{font-size:clamp(46px,7.6vw,96px);font-weight:650;letter-spacing:-.07em}
+h2{font-size:clamp(28px,4vw,40px)}
+h3{font-size:23px}
+p,footer{color:var(--muted)}
+p{max-width:55ch}
+small,code,.label{font:14px/1.6 ui-monospace,monospace}
+.label{color:var(--mint);letter-spacing:.12em;text-transform:uppercase}
+.button,button{display:inline-block;padding:11px 18px;border-radius:7px;text-decoration:none;font:600 15px system-ui;border:1px solid var(--line);background:#121b27;color:white;cursor:pointer}
+.button,button[aria-pressed=true]{background:var(--mint);color:#061812}
+.button:hover,button:hover{background:white;color:#10151b}
+.button{margin:12px 16px 0 0}
+svg{width:100%;max-height:350px}
+section,footer{border-top:1px solid var(--line)}
+section{padding:32px 0}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:18px 0}
+article{padding:22px;border:1px solid var(--line);background:#101923;border-radius:12px}
+strong{display:block;font-size:clamp(26px,3vw,36px);letter-spacing:-.04em}
+small{color:var(--muted)}
+#detail{max-width:none;font-size:15px}
+[hidden]{display:none}
+@media(max-width:760px){.hero,.cards{grid-template-columns:1fr}.hero{padding:34px 0}svg{max-height:200px;margin-top:20px}nav{gap:12px;font-size:14px}article{padding:16px}nav b{width:100%}}
+</style>
+<nav aria-label="Principal"><b><i>◈</i> PS5 Vulkan</b><a href="#resultados">Resultados</a><a href="#guias">Guias</a><a href="https://github.com/renan-marcel/PS5_Vulkan">GitHub ↗</a></nav>
+<main>
+<header class="hero">
+<div>
+<span class="label">Laboratório gráfico / PS5</span>
+<h1>PS5 <i>Vulkan</i></h1>
+<p>Explore os drivers RADV e ps5vk. Compile os exemplos em Rust, compare a saída com C++ e confira as medições feitas no console.</p>
+<a class="button" href="#guias">Começar agora ↓</a>
+<a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/README.md">README em inglês ↗</a>
+</div>
+<svg viewBox="0 0 420 330" aria-hidden="true" fill="none" stroke-linejoin="round">
+<defs>
+<pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" stroke="#263542"/></pattern>
+<linearGradient id="face" x2=".8" y2="1"><stop stop-color="#203459"/><stop offset="1" stop-color="#103a3e"/></linearGradient>
+<g id="layer" stroke="currentColor"><path d="M48 95 210 14 372 95 210 176Z" fill="url(#face)"/><path d="M48 95v13l162 81 162-81V95l-162 81Z" fill="#122332"/><path d="M210 176v13"/></g>
+</defs>
+<rect width="420" height="330" fill="url(#grid)"/>
+<use href="#layer" y="124" color="#6685fe"/>
+<use href="#layer" y="66" color="#4dbdd6"/>
+<use href="#layer" y="8" color="#78f0c2"/>
+<g stroke="#78f0c2"><path d="M210 43 330 103 210 163 90 103Z M210 43v120M90 103h240M150 73l120 60M270 73 150 133" opacity=".5"/>
+<path d="M130 115 222 61 272 126Z" fill="#78f0c2" fill-opacity=".32" stroke-width="2"/>
+<g fill="#a4ffdf"><circle cx="130" cy="115" r="4"/><circle cx="222" cy="61" r="4"/><circle cx="272" cy="126" r="4"/></g></g>
+</svg>
+</header>
+<section id="resultados">
+<div class="row"><h2>Testes no console</h2><div id="drivers" hidden>
+<button aria-pressed="true" data-driver="radv">RADV debug</button>
+<button aria-pressed="false" data-driver="ps5vk">ps5vk</button>
+</div></div>
+<div aria-live="polite">
+<div id="data" hidden>
+<span class="label" id="version"></span>
+<div class="cards">
+<article>Casos aprovados<strong id="passed"></strong><small id="reads"></small></article>
+<article>Apresentação<strong id="mode"></strong><small id="frames"></small></article>
+<article>Transferência Rust<strong id="time"></strong><small id="control"></small></article>
+</div>
+<p id="detail"></p>
+</div></div>
+<p>Os testes cobrem cargas específicas e não certificam conformidade Vulkan. A mediana de transferência inclui alocação, espera, verificação e limpeza para 4.096 bytes.</p>
+<a href="manifest.json">Manifesto JSON</a> · <a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/rust/RUST_PROGRESS.md">Histórico dos testes</a>
+</section>
+<section id="guias"><h2>Guias de desenvolvimento</h2>
+<div class="cards">
+<article><span class="label">01 / Linux</span><h3>Rodar sem console</h3><p>Compile os exemplos de consulta e transferência com lavapipe.</p><a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/rust/README.md">Guia Rust →</a></article>
+<article><span class="label">02 / Nativo</span><h3>Compilar a sonda</h3><p>Confira os pré-requisitos, os SDKs e os comandos de build.</p><a href="https://github.com/renan-marcel/PS5_Vulkan#getting-started">Preparar o ambiente →</a></article>
+<article><span class="label">03 / PS5</span><h3>Validar no hardware</h3><p>Prepare o título e entenda como registrar os resultados.</p><a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/DEPLOYMENT.md">Guia do console →</a></article>
+</div></section>
+</main>
+<footer>Projeto independente de homebrew para PS5 <a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/LICENSE">GPL-3.0-or-later</a></footer>
+<script>
+const el = id => document.getElementById(id);
+const micros = ns => (ns / 1000).toLocaleString('pt-BR', {minimumFractionDigits:3}) + ' µs';
+async function start() {
+  const response = await fetch('manifest.json');
+  if (!response.ok) throw Error('manifest');
+  const {version, revision, runs} = await response.json();
+  const buttons = document.querySelectorAll('[data-driver]');
+  function show(driver) {
+    const batch = runs.find(r => r.driver === driver && r.metrics);
+    const video = runs.find(r => r.driver === driver && r.mode);
+    const note = driver === 'ps5vk'
+      ? 'A superfície anunciou apenas 4K. A tentativa anterior em 1080p foi recusada. O preenchimento ocorre na CPU.'
+      : 'O teste de apresentação do RADV usou 1080p. Esta série não avaliou 4K nesse driver.';
+    el('version').textContent = 'Rust ' + version + ' / ' + revision.slice(0,7);
+    el('passed').textContent = batch.passed + ' / ' + (batch.passed + batch.failed + batch.skipped);
+    el('reads').textContent = batch.readbacks + ' leituras verificadas';
+    el('mode').textContent = video.mode.replace('x',' × ');
+    el('frames').textContent = video.frames + ' quadros em ' + video.elapsed_ms + ' ms';
+    el('time').textContent = micros(batch.metrics.rust.total_ns.median);
+    el('control').textContent = 'Controle C++ ' + micros(batch.metrics.cpp.total_ns.median);
+    el('detail').textContent = batch.title + ' / ' + video.title + ' — ' + note;
+    buttons.forEach(b => b.setAttribute('aria-pressed', b.dataset.driver === driver));
+  }
+  buttons.forEach(b => b.onclick = () => show(b.dataset.driver));
+  show('radv');
+  el('drivers').hidden = el('data').hidden = false;
+}
+start().catch(() => { el('data').textContent = 'Consulte os resultados no histórico dos testes.'; el('data').hidden = false; });
+</script>
+</html>
