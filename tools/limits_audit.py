@@ -74,6 +74,7 @@ FOOTNOTE_2_SUM = [
 # The enumerated values a core cell may name: the sample counts and the two
 # booleans. A cell like "(A | B)" is a mask the device must cover.
 ENUMS = {
+    "UINT32_MAX": (1 << 32) - 1,
     "VK_TRUE": 1,
     "VK_FALSE": 0,
     "VK_SAMPLE_COUNT_1_BIT": 0x1,
@@ -243,10 +244,15 @@ def macros():
     """The driver's own macros, so a value written with one can be read."""
     found = {}
     for path in MACROS:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        source = path.read_text(encoding="utf-8").replace("\\\n", "")
+        for line in source.splitlines():
             match = DEFINE.match(line)
             if match:
                 found[match.group(1)] = int(match.group(2))
+            elif mask := re.fullmatch(r"#define\s+(PS5VK_SAMPLE_COUNTS)\s+(.+)", line):
+                value = evaluate(mask.group(2), found)
+                if isinstance(value, int):
+                    found[mask.group(1)] = value
     return found
 
 
