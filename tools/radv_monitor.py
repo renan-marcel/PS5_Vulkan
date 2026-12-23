@@ -17,7 +17,7 @@ import time
 
 from ps5_console import ROOT, load_settings, split_lines
 
-RUST_TITLES = tuple(f"PPSA990{i}" for i in range(30, 44))
+RUST_TITLES = tuple(f"PPSA990{i}" for i in range(30, 45))
 TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", *RUST_TITLES)
 END = re.compile(r"RADV smoke test ends: (\d+) passed, (\d+) failed")
 FAULT = re.compile(r"\b(?:SIGSYS|SIGSEGV|SIGABRT|SIGBUS|SIGILL|signal[: ]+\d+|fatal trap|"
@@ -124,7 +124,7 @@ class Recorder:
                               passed=sum(v == "PASS" for v in ended.values()),
                               failed=sum(v in ("FAIL", "PENDING") for v in ended.values()),
                               skipped=sum(v == "SKIP" for v in ended.values()), cases=ended)
-            if stream == "titles" and title in {"PPSA99034", "PPSA99035", "PPSA99042", "PPSA99043"}:
+            if stream == "titles" and title in {"PPSA99034", "PPSA99035", "PPSA99042", "PPSA99043", "PPSA99044"}:
                 frames = re.findall(r"^frame=(\d+) op=6 image=\d+ result=0$", text, re.M)
                 summary = re.search(r"^presentation verified=600 samples=1800 replacements=1 "
                                     r"elapsed_ms=(\d+) rc=0$", text, re.M)

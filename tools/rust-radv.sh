@@ -14,6 +14,7 @@ title_override=${3:-}
 backend=radv
 candidate=false
 case "$mode" in
+    ps5vk-present-4k) candidate=true; backend=ps5vk; title=PPSA99044; mode=present ;;
     radv-present) candidate=true; title=PPSA99042; mode=present ;;
     ps5vk-present) candidate=true; backend=ps5vk; title=PPSA99043; mode=present ;;
     radv-reference) candidate=true; title=PPSA99040; mode=batch ;;
@@ -30,7 +31,7 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected radv-present, ps5vk-present, radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected radv-present, ps5vk-present, ps5vk-present-4k, radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
     [[ $title == PPSA99034 && $title_override == PPSA99035 ]] || {
@@ -182,6 +183,11 @@ if [[ $mode != link ]]; then
                 product_code=PS5VKRUST0000017
                 if [[ $backend == ps5vk ]]; then product_code=PS5VKRUST0000018; fi
                 label="Rust $backend Present"
+                if [[ $title == PPSA99044 ]]; then
+                    extra+=(-DPS5VK_PRESENT_4K)
+                    product_code=PS5VKRUST0000019
+                    label="Rust ps5vk Present 4K"
+                fi
             fi
             run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product_code/g;s/Rust Query/$label/g" sce_sys/param.json
             run cp rust/samples/present/main.cpp src/main.cpp

@@ -17,6 +17,15 @@ struct Offscreen
     {
         return 180;
     }
+#elif defined(PS5VK_PRESENT_4K)
+    static constexpr uint32_t width()
+    {
+        return 3840;
+    }
+    static constexpr uint32_t height()
+    {
+        return 2160;
+    }
 #else
     static constexpr uint32_t width()
     {

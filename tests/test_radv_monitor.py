@@ -94,7 +94,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(report["presentation"], "OK" if i == 3 else "unconfirmed")
 
     def test_rust_present_fresh_title(self):
-        for title in ("PPSA99035", "PPSA99042", "PPSA99043"):
+        for title in ("PPSA99035", "PPSA99042", "PPSA99043", "PPSA99044"):
             self.assertEqual(report_filename(title), "vulkan-init.txt")
             self.assertEqual(classify("launch " + title), "context")
             with tempfile.TemporaryDirectory() as tmp:
