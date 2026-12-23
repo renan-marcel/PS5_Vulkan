@@ -19,6 +19,15 @@ class MetricTests(unittest.TestCase):
         data = summarize(report)
         self.assertEqual(data["cpp"]["total_ns"], {"first": 100, "median": 155.5, "p95": 200})
         self.assertEqual(data["rust"]["other_ns"]["p95"], 170)
+        detail = report.replace("pairs=106", "pairs=106 phases=1") + "\n"
+        phases = [f"phase {i} {side} setup=1 commands=2 map=3 verify=4 cleanup=5"
+                  for i in range(106) for side in ("cpp", "rust")]
+        full = detail.replace("end vkDestroyDevice", "\n".join(phases) + "\nend vkDestroyDevice")
+        self.assertEqual(summarize(full)["rust"]["residual_ns"]["first"], 55)
+        for invalid in (detail, full.replace("setup=1", "setup=1000", 1),
+                        full.replace("phase 0 cpp", "phase 0 rust", 1)):
+            with self.assertRaises(ValueError):
+                summarize(invalid)
         for old, new in (("rc=0", "rc=2"), ("sample 1 rust", "sample 2 rust"),
                          ("wait=20", "wait=110"), ("8448", "8449"),
                          ("end vkDestroyDevice", ""), ("result=OK", "result=FAIL")):
