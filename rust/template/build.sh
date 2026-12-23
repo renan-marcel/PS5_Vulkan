@@ -7,6 +7,7 @@ out=$(realpath -m "${1:?output directory}")
 headers=$(realpath "${2:?Vulkan include directory}")
 test -f "$headers/vulkan/vulkan_core.h" || { echo "Missing vulkan_core.h in $headers" >&2; exit 2; }
 export CARGO_TARGET_DIR=$out/target
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$(cd .. && pwd)=/vkr/rust"
 mkdir -p "$out"/{host,ps5}
 cargo fmt --all -- --check
 cargo clippy --release --locked --offline -- -D warnings

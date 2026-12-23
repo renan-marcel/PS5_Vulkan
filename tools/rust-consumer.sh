@@ -15,7 +15,7 @@ git rev-parse HEAD >"$out/source/REVISION"
 cd "$out/source"
 git apply --include=rust/bridge/radv-init.hpp rust/bridge/rust-query.patch
 mv rust/tests/batch_vulkan.cpp rust/template/main.cpp
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - \
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -cf - \
     LICENSE NOTICE.md REVISION rust | gzip -n >"$out/consumer.tar.gz"
 export VK_DRIVER_FILES
 VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)
