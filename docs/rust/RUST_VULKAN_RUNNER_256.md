@@ -164,5 +164,5 @@ RGBA e 128 arquivos de computação das leituras C++ e Rust totalizaram
 e com a referência Python. SHA-256 de `rust-cases.jsonl`
 `8b8003422dde4d0adf099d7e05309be7b10f4263f604d750ca7697c5a83d4b51`.
 
-Esta rodada cobre os casos portáveis de VKR-096–100. A matriz de
-extensões opcionais e recusas de VKR-101–105 continua aberta.
+Esta rodada cobre os casos portáveis de VKR-096–100. A comparação de
+extensões e recusas está em [VKR-101–105](RUST_EXTENSIONS.md).
