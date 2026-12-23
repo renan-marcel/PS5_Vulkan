@@ -5,10 +5,24 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from rust_metrics import summarize
+from rust_metrics import comparison, markdown, summarize
 
 
 class MetricTests(unittest.TestCase):
+    def test_comparison(self):
+        times = {"median": 200, "p95": 0}
+        base = dict(revision="a", buffer_bytes=8448, cpp={"total_ns": times}, rust={"total_ns": times})
+        manifest = dict(revision="a", runs=[dict(title="A", driver="test", metrics=base)])
+        current = dict(base, revision="b", order="alternating", rust={"total_ns": dict(median=100, p95=120)})
+        report = comparison(current, "A", manifest)
+        self.assertEqual(report["rust"]["total_ns"]["change_pct"], {"median": -50.0, "p95": None})
+        self.assertIn("-50.00%", markdown(report))
+        with self.assertRaises(ValueError):
+            comparison(current, "B", manifest)
+        manifest["revision"] = "bad"
+        with self.assertRaises(ValueError):
+            comparison(current, "A", manifest)
+
     def test_pairs(self):
         lines = [f"reference build={'a'*40} bytes=4096 pairs=106"]
         for i in range(106):

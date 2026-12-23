@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from ps5_console import load_settings
-from rust_metrics import summarize
+from rust_metrics import comparison, markdown, summarize
 
 TITLE = "PPSA99032"
 EXTENDED = "PPSA99033"
@@ -159,7 +159,7 @@ def collect(remote, out, revision):
             raise ValueError("Unexpected reference title, build or queue length")
         if not (out / "rust-probe.txt").read_bytes().rstrip().endswith(b"\nresult=OK"):
             raise ValueError("Rust callback failed")
-        (out / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+
     for i, (kind, arg) in enumerate(jobs, 1):
         if kind == "buffer":
             continue
@@ -173,6 +173,13 @@ def collect(remote, out, revision):
                 raise ValueError(f"Unexpected readback in {name}")
     if not (out / "vulkan-init.txt").read_bytes().rstrip().endswith(b"\nresult=OK"):
         raise ValueError("Initialization or cleanup incomplete")
+    if remote.title in REFERENCES:
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+        baseline = Path(__file__).resolve().parents[1] / "docs/rust/RUST_1_0_0_MANIFEST.json"
+        if baseline.is_file():
+            report = comparison(metrics, remote.title, json.loads(baseline.read_bytes()))
+            (out / "comparison.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            (out / "comparison.md").write_text(markdown(report), encoding="utf-8")
     print(len(jobs), "cases verified")
 
 

@@ -66,8 +66,67 @@ def summarize(text):
     return result
 
 
+def comparison(current, title, manifest):
+    """Compare only a matching title, preserving differences in measurement scope."""
+    matches = [r for r in manifest["runs"] if r["title"] == title and "metrics" in r]
+    if len(matches) != 1:
+        raise ValueError("Expected one reference batch for this title")
+    run = matches[0]
+    before = run["metrics"]
+    if before["revision"] != manifest["revision"]:
+        raise ValueError("Inconsistent reference revision")
+    report = dict(title=title, driver=run["driver"], baseline=before["revision"],
+                  revision=current["revision"], bytes_per_transfer=4096,
+                  baseline_order=before.get("order", "cpp-first"),
+                  order=current.get("order", "cpp-first"),
+                  buffer_bytes_per_arm=current["buffer_bytes"],
+                  baseline_buffer_bytes_per_arm=before["buffer_bytes"])
+    for side in ("cpp", "rust"):
+        report[side] = {}
+        for key, values in current[side].items():
+            row = report[side][key] = {"current": values}
+            if key in before[side]:
+                old = before[side][key]
+                row["baseline"] = old
+                row["change_pct"] = {
+                    k: round(100 * (values[k] / old[k] - 1), 3) if old[k] else None
+                    for k in ("median", "p95")
+                }
+    return report
+
+
+def markdown(report):
+    lines = [f"# {report['driver']} / {report['title']} / 4096 bytes", "",
+             f"Base `{report['baseline']}` ({report['baseline_order']})",
+             f"Atual `{report['revision']}` ({report['order']})", "",
+             "100 pares após aquecimento. Variação negativa indica menor tempo.",
+             "O total inclui a preparação por amostra. A reutilização altera esse custo.",
+             "A limpeza preventiva dos buffers e a destruição final ficam fora do intervalo.",
+             "Os tempos das fases são distribuições distintas. Não some as medianas.", "",
+             "| Caminho | Fase | Mediana (ns) | Δ mediana | p95 (ns) | Δ p95 |",
+             "| --- | --- | ---: | ---: | ---: | ---: |"]
+    for side in ("cpp", "rust"):
+        for key, row in report[side].items():
+            def delta(k):
+                value = row.get("change_pct", {}).get(k)
+                return "—" if value is None else f"{value:+.2f}%"
+            data = row["current"]
+            lines.append(f"| {side} | {key[:-3]} | {data['median']} | {delta('median')} | "
+                         f"{data['p95']} | {delta('p95')} |")
+    return "\n".join(lines) + "\n"
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--baseline", type=Path, help="Compare against a reference manifest")
     args = parser.parse_args()
-    print(json.dumps(summarize(args.report.read_text(encoding="utf-8")), indent=2))
+    text = args.report.read_text(encoding="utf-8")
+    metrics = summarize(text)
+    if args.baseline:
+        titles = re.findall(r"^(PPSA\d+) build=" + metrics["revision"] + r" jobs=\d+ ", text, re.M)
+        if len(titles) != 1:
+            parser.error("Expected one matching batch banner")
+        print(markdown(comparison(metrics, titles[0], json.loads(args.baseline.read_bytes()))), end="")
+    else:
+        print(json.dumps(metrics, indent=2))
