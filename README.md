@@ -18,7 +18,7 @@ draw calls, geometry, alpha blending and fragment math. Each driver runs
 3,000 frames, including a sustained mixed workload and an adaptive shader
 test. Explore the [interactive results](https://renan-marcel.github.io/PS5_Vulkan/#carga)
 or download the [per-profile CSV](docs/rust/GRAPHICS_RESULTS.csv).
-Frame times use the host clock. The console runs use different resolutions.
+GPU timestamps cover the render pass. The console runs use different resolutions.
 
 ## Rust reference 1.0.0
 

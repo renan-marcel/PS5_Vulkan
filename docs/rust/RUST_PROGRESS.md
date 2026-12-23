@@ -290,3 +290,56 @@ inspeção FSELF com zero erros.
 | --- | --- | --- |
 | PPSA99042 | `a72f76b002f8d312c867195203e35d9a69397edfb2530d9a6925904fd6c89828` | `78763e6cafba3c64a7e07c160b9442d52f4794e82d599938db8eff1d5869c1df` |
 | PPSA99044 | `204b48dc1ced57b213c5e7e715a8aec76f617e4206e4e63aed93148bcc4782c9` | `f361d5692f2f484d5fcf2342990f2d61ffba6a6653c4ecf7a282bb7e6af9c3db` |
+
+## 2026-12-23 — Tempo de GPU nos benchmarks gráficos
+
+A revisão `68a04a7f88e400d039cf520cb4e2f267437315b0` mede o render pass com
+timestamps Vulkan. Perfis, rampa, drivers, SDK e Mesa são os mesmos da
+bateria 758b94c. O [CSV](GRAPHICS_RESULTS.csv) contém a nova execução.
+Os dois drivers anunciam 64 bits válidos e período de 10 ns.
+
+O motivo foi a espera de conclusão. Nos dois drivers, depois de 1,5 ms, ela
+dorme 1 ms entre consultas (`PS5VK_MARKER_POLL_MICROSECONDS` e
+`radv_ps5_queue_wait_seq`). Os intervalos da CPU publicados na bateria
+anterior ficaram arredondados para esses degraus. Medianas da rodada 1,
+em milissegundos:
+
+| Perfil | ps5vk 4K GPU | ps5vk 4K CPU | RADV debug 1080p GPU | RADV debug 1080p CPU |
+| --- | ---: | ---: | ---: | ---: |
+| base | 0,264 | 0,304 | 0,049 | 0,085 |
+| mesh512k | 0,409 | 0,449 | 0,197 | 0,235 |
+| blend16 | 2,714 | 3,756 | 0,532 | 0,701 |
+| blend32 | 5,255 | 5,971 | 1,034 | 1,086 |
+| math32 | 1,553 | 2,647 | 0,351 | 0,403 |
+| math128 | 5,376 | 5,967 | 1,254 | 1,324 |
+| mixed | 12,407 | 13,030 | 3,059 | 3,750 |
+
+Na rampa, a mediana da GPU foi:
+
+| Iterações | ps5vk 4K | RADV debug 1080p |
+| ---: | ---: | ---: |
+| 32 | 12,404 ms | 3,156 ms |
+| 64 | 23,662 ms | 5,927 ms |
+| 128 | 46,538 ms | 11,371 ms |
+| 256 | não executado | 23,523 ms |
+| 512 | não executado | 47,265 ms |
+
+O último nível abaixo de 33,3 ms foi 64 no ps5vk em 4K e 256 no RADV em
+1080p. Os níveis 128 e 512, descritos antes como estáveis, são aqueles em
+que a rampa parou e já excedem esse orçamento. As resoluções continuam
+diferentes e os resultados não ordenam os drivers.
+
+Cada execução teve 3.000 quadros, 9.000 verificações e cinco recriações.
+O PS5Debug confirmou em primeiro plano o PPSA99042 (processo 153) e o
+PPSA99044 (processo 154). Os títulos voltaram aos executáveis de 2b50c3c.
+
+A primeira tentativa, em 6b2c45a no RADV, completou os 3.000 quadros, mas o
+validador a rejeitou. Em quatro quadros iniciais de rodada, a gravação de
+uma linha de log ocorria antes do início do relógio da CPU e a GPU trabalhava
+fora do intervalo medido. A revisão 68a04a7 inclui essa gravação no intervalo.
+O mesmo defeito existia na bateria 758b94c e afetava o quadro 0 das rodadas.
+
+| Título | SHA-256 do executável | SHA-256 do log |
+| --- | --- | --- |
+| PPSA99042 | `46ab1490f46b8e5ca2c315c3cb317d0f67188117e2bd103f292b6fc9b6ac4cd7` | `3be0dd7c94f9d60ffa5dcb0406b4d5899bb7aea229e1f781dc7725e792780701` |
+| PPSA99044 | `b8549c36f367d6834b767536c96c104c70354dd9940bfc6c9dc16043fa7dac51` | `69bf8d3422b9821b611f64f1fd65804496faba2b4e0a6aa850909fb5fd0e0287` |

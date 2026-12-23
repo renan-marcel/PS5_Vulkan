@@ -78,13 +78,13 @@ select{color:inherit;font:inherit;background:#111e29;border:1px solid #556578;bo
 </div>
 <div id="measurement" hidden aria-live="polite">
 <div class="cards">
-<article>Mediana<strong id="cost"></strong><small>Submissão, apresentação e espera</small></article>
-<article>Percentil 95<strong id="tail"></strong><small>Mesmo intervalo de medição</small></article>
+<article>Mediana da GPU<strong id="cost"></strong><small id="cpu"></small></article>
+<article>Percentil 95 da GPU<strong id="tail"></strong><small>Somente o render pass</small></article>
 <article>Quadros avaliados<strong id="count"></strong><small id="iterations"></small></article>
 </div>
 <p id="load"></p>
 </div>
-<p>Os intervalos são medidos na CPU e excluem a aquisição da imagem. A rodada adaptativa aumenta o trabalho por pixel até manter um nível de carga sustentado.</p>
+<p>Os timestamps da GPU cobrem o render pass. O intervalo da CPU inclui submissão, apresentação e espera, que avança em passos de cerca de 1 ms nos dois drivers. A rodada adaptativa aumenta o trabalho por pixel e para no primeiro nível que atinge o limite de tempo.</p>
 <a href="https://github.com/renan-marcel/PS5_Vulkan/blob/main/docs/rust/GRAPHICS_BENCHMARKS.md">Como reproduzir →</a> · <a href="graphics.csv">Resultados CSV</a>
 </section>
 <section id="resultados">
@@ -134,8 +134,9 @@ async function graphics() {
   const gpu = el('gpu'), profile = el('profile');
   function display() {
     const row = rows[Number(profile.value)];
-    el('cost').textContent = ms(row.submit_to_wait_median_ns);
-    el('tail').textContent = ms(row.submit_to_wait_p95_ns);
+    el('cost').textContent = ms(row.gpu_median_ns);
+    el('cpu').textContent = 'Intervalo na CPU ' + ms(row.submit_to_wait_median_ns);
+    el('tail').textContent = ms(row.gpu_p95_ns);
     el('count').textContent = row.frames;
     el('iterations').textContent = row.loops + ' iterações por fragmento';
     el('load').textContent = row.draws + ' chamadas de desenho · ' +

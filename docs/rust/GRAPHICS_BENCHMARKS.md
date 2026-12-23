@@ -33,6 +33,9 @@ A carga adaptativa dobra as iterações a cada 30 quadros. Ela mantém o
 nível quando a soma dos intervalos de submissão, apresentação e espera
 atinge um segundo na janela, um quadro atinge 80 ms nesses intervalos
 ou o nível chega a 1.024 iterações. O limite é um teto do teste.
+O nível mantido é o primeiro que atinge um limite, portanto já excede
+33,3 ms por quadro quando para pela soma da janela. Para saber qual carga
+cabe em um orçamento, consulte `gpu_median_ns` nos níveis anteriores.
 A resolução, a frequência, a sincronização e o driver influenciam o ponto
 de estabilização. O programa não mede temperatura ou utilização da GPU.
 
@@ -41,7 +44,9 @@ As camadas usam mistura alfa. Cada iteração avalia uma recorrência vetorial
 com seno que altera a cor final. O canto superior esquerdo, o centro e o
 canto inferior direito são verificados após a fence. O centro codifica o
 índice global do quadro. São 9.000 verificações pontuais, sem comparação
-de todos os pixels da cena.
+de todos os pixels da cena. Os três pontos vêm da última camada, opaca
+nesses pixels. A verificação não detecta camadas intermediárias ausentes
+nem confirma a quantidade de iterações executadas.
 
 ## Reproduzir
 
@@ -85,13 +90,27 @@ python tools/rust_graphics.py vulkan-init.txt --csv graphics.csv > graphics.json
   da swapchain, gravação do log e sincronização FIFO.
 - `median_ns`, `p95_ns`, `p99_ns` e `max_ns` descrevem a soma dos tempos
   de aquisição, gravação, submissão, apresentação, espera e verificação.
-  O relógio monotônico mede intervalos na CPU. Não há timestamps da GPU.
+  O relógio monotônico mede intervalos na CPU.
   A soma exclui o tempo entre as chamadas e a recriação da swapchain.
+- `gpu_median_ns`, `gpu_p95_ns` e `gpu_max_ns` usam dois timestamps Vulkan
+  em torno do render pass, lidos após a fence. Excluem a cópia dos pixels,
+  a apresentação e a espera. Use estas colunas para comparar cargas.
+  O validador rejeita um intervalo ausente, nulo ou mais de 1% maior que
+  a soma de submissão, apresentação e espera do mesmo quadro. Logs
+  anteriores a 6b2c45a não têm estas colunas e continuam aceitos.
+- RADV e ps5vk consultam a conclusão continuamente por 1,5 ms e depois
+  dormem 1 ms entre consultas. Acima desse tempo, os intervalos da CPU
+  avançam em degraus de aproximadamente 1,1 ms e podem igualar cargas com
+  custos diferentes. Um p95 próximo da mediana não indica precisão.
 - `submit_to_wait_median_ns` e `submit_to_wait_p95_ns` usam apenas as três
   etapas da rampa. A aquisição em FIFO pode mascarar o custo de workloads
   leves. Compare o mesmo perfil, resolução e nível de iterações.
 - `over_33ms` conta quadros acima de 33 ms na soma das seis etapas.
   Os percentis usam o posto mais próximo. O CSV separa rodadas e níveis.
+  Com 50 quadros ou menos, `p99_ns` é igual a `max_ns`.
+- A ordem dos perfis é fixa. O perfil `blend4` sempre começa logo após a
+  recriação da swapchain, e o quadro 0 de cada rodada inclui a gravação de
+  linhas de diagnóstico nos intervalos da CPU.
 - A aquisição tem prazo de 2 s e a fence de 5 s. Uma rodada deixa de
   adquirir imagens após 120 s. Esses limites não interrompem chamadas de
   driver bloqueadas. Quando a conclusão da GPU é incerta, o aplicativo
