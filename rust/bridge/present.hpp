@@ -481,11 +481,12 @@ struct Presentation
 inline int32_t frameStep(void *ctx, uint32_t op, uint32_t frame, uint64_t timeout) noexcept
 {
     auto &p = *static_cast<Presentation *>(ctx);
-    if (frame == 0 || op == Replace)
-        record(p.base.log, "begin frame=%u op=%u", frame, op);
 #ifdef GRAPHICS_STRESS
+    // Start before the log write. The GPU may already be running this frame.
     const auto before = GraphicsRun::now();
 #endif
+    if (frame == 0 || op == Replace)
+        record(p.base.log, "begin frame=%u op=%u", frame, op);
     auto rc = p.invoke(op, frame, timeout);
 #ifdef GRAPHICS_STRESS
     const auto after = GraphicsRun::now();
