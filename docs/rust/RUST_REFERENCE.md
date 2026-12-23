@@ -49,6 +49,10 @@ invalidação ao mudar ps_iter_samples e recuperação de cache corrompido.
 
 ## VKR-131–135 · Aplicação de referência
 
+**Apresentação do ps5vk — OK em 4K.** Para esta candidata, os 600 quadros
+do PPSA99044 em 3840×2160 atendem ao critério de apresentação. A recusa
+de 1080p no PPSA99043 fica registrada como limitação sem bloquear a aceitação.
+
 | Título | Driver | Resultado no PS5 |
 | --- | --- | --- |
 | PPSA99041 | ps5vk | 256/256, PID 124 |
