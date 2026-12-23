@@ -343,3 +343,51 @@ O mesmo defeito existia na bateria 758b94c e afetava o quadro 0 das rodadas.
 | --- | --- | --- |
 | PPSA99042 | `46ab1490f46b8e5ca2c315c3cb317d0f67188117e2bd103f292b6fc9b6ac4cd7` | `3be0dd7c94f9d60ffa5dcb0406b4d5899bb7aea229e1f781dc7725e792780701` |
 | PPSA99044 | `b8549c36f367d6834b767536c96c104c70354dd9940bfc6c9dc16043fa7dac51` | `69bf8d3422b9821b611f64f1fd65804496faba2b4e0a6aa850909fb5fd0e0287` |
+
+## 2026-12-23 — Referência Rust v1.7.1
+
+Os scripts passam a conferir a tag Rust v1.7.1 (6283b8b) no lugar da v1.1.0.
+A tag continua sendo referência: `probe`, `ps5-vulkan-sys` e `template` não
+ligam `ps5-sys` nem `ps5-platform`. O SDK C dos títulos Rust continua b83202be
+e o Mesa continua 1ba9874f.
+
+| Verificação em 561578d | Estado | Observação |
+| --- | --- | --- |
+| rust-test.ps1, host e release | OK | VKR-001 a VKR-005 e as três falhas esperadas |
+| make, inspect e test com SDK C 88d6e41 | OK | Controle, pin atual de setup-native-dependencies.sh |
+| make, inspect e test com SDK C 6283b8b | OK | Mesmo tamanho de eboot.bin e mesmos 48 símbolos indefinidos do controle |
+
+A compilação nativa usou cópias temporárias e o aplicativo padrão PPSA99999.
+O pin C do projeto não mudou. Drivers ps5vk e RADV, títulos Rust ligados e
+console ficaram fora desta verificação. Em make test, 5 dos 60 testes Python
+foram pulados nas duas bases.
+
+## 2026-12-23 — SDK C v1.7.1 nos drivers e títulos
+
+Em cb669a2, `setup-native-dependencies.sh` (antes 88d6e41) e os títulos Rust
+(antes b83202be) passam a usar o mesmo SDK C, a tag v1.7.1 (6283b8b).
+O [manifesto](RUST_SDK_1_7_1_MANIFEST.json) registra hashes e medições.
+Os objetos PS5 do PSBC, do runtime e do ps5vk foram recompilados do zero,
+porque o make do PSBC não percebe a troca do SDK. O RADV debug foi compilado
+em árvore nova com Mesa 1ba9874f, a revisão usada pelos títulos Rust.
+
+| Título no PS5 | Driver | Resultado |
+| --- | --- | --- |
+| PPSA99041 | ps5vk | 256/256, mediana Rust 14,594 µs |
+| PPSA99040 | RADV debug | 256/256 em duas execuções, medianas Rust 39,852 e 39,331 µs |
+| PPSA99044 | ps5vk | 3840×2160, 600 quadros em 9976 ms |
+| PPSA99042 | RADV debug | 1920×1080, 600 quadros em 9979 ms |
+
+As 384 leituras por bateria têm o hash do manifesto 1.0.0 e as medianas
+repetem as da etapa 5. O primeiro uso C++ no RADV levou 2,796 ms na primeira
+abertura após a atualização e 0,486 ms na repetição, contra 0,488 ms em
+10080b8. A causa não foi investigada.
+
+No host passaram as dez rodadas de `rust-regression.sh`, `check-driver.sh`,
+`check-shader-cache.sh`, `check-psbc-link.sh`, `check-vulkan-runtime.sh`,
+`check-runner-cases.sh` (206 registros PASS), `make test` e os cinco títulos
+de `build-all-titles.sh`. O `make lint` local com clang-format 19 acusou
+`src/diagnostics.cpp`, arquivo sem alteração nesta série. A CI usa a versão 18.
+
+Mesa 1c38fdd3, o pin padrão de `build-radv.sh`, foi somente compilado em debug.
+RADV release, CTS, PPSA99014 e jogos ficaram fora desta validação.

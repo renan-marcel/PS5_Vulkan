@@ -79,8 +79,8 @@ amostra. `residual` cobre o intervalo entre a submissão e o início da espera.
 
 ## Validar uma nova versão do SDK
 
-1. Preserve o manifesto anterior. O SDK C do teste é `b83202b` e a verificação
-   do SDK Rust usa a tag `v1.1.0`. Registre os dois hashes, o Mesa e o compilador.
+1. Preserve o manifesto anterior. O SDK C do teste e a verificação do SDK Rust
+   usam a tag `v1.7.1` (`6283b8b`). Registre o hash, o Mesa e o compilador.
 2. Em árvore isolada, confira os pins de `tools/rust-test.sh` e
    `tools/rust-radv.sh` e recompile as dependências que usam o SDK.
    Verifique a ligação e a inspeção FSELF antes da execução.
@@ -96,7 +96,7 @@ Essa prova isolada não usa Mesa, SDK Rust, alocador, driver ou chamadas da GPU.
 
 No PowerShell, na raiz do clone, execute `./tools/rust-test.ps1` com Docker Desktop
 Linux x86-64. Mantenha PS5_Mesa e PS5_PayloadSDK ao lado de PS5_Vulkan, com
-histórico Git e a tag v1.1.0. O invólucro lê a versão Rust, confere as revisões,
+histórico Git e a tag v1.7.1. O invólucro lê a versão Rust, confere as revisões,
 constrói a imagem e monta os três clones somente para leitura.
 
 Os resultados ficam em `../output/vulkan-rust/<sha>/native/<host|release>/<UTC>/`.
