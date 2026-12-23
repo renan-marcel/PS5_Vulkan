@@ -45,10 +45,10 @@ if [[ -n $title_override ]]; then
 fi
 sdk_rev=b83202be73e930050e00de0f1b4d9ec46c0391bf
 mesa_rev=1ba9874f478657ccf6da72ce55f0260164cc0bd0
-rust_rev=f101d686e18417554811b959aff7bc8c032ef11f
+rust_rev=6283b8bdb73b3c3ba10a923955ea14b83b93235e
 git -C "$PS5_MESA_FORK" cat-file -e "$mesa_rev^{commit}"
 git -C "$PS5_PAYLOAD_SDK_FORK" cat-file -e "$sdk_rev^{commit}"
-test "$(git -C "$PS5_PAYLOAD_SDK_FORK" rev-parse 'v1.1.0^{commit}')" = "$rust_rev"
+test "$(git -C "$PS5_PAYLOAD_SDK_FORK" rev-parse 'v1.7.1^{commit}')" = "$rust_rev"
 dir=$(realpath "${1:?pass the RADV artifacts directory}")
 if [[ $backend == ps5vk ]]; then
     test "$(cat "$dir/.deps/native/ps5-payload-sdk/.ps5-sdk-revision")" = "$sdk_rev"
