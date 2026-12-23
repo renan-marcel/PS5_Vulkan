@@ -1,3 +1,5 @@
+# Based on the Rust probe workflow.
+# Copyright (C) 2026 Mihawk-99
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Documentation
 on:
