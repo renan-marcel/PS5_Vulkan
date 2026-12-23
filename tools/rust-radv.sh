@@ -43,7 +43,7 @@ if [[ -n $title_override ]]; then
     }
     title=$title_override
 fi
-sdk_rev=b83202be73e930050e00de0f1b4d9ec46c0391bf
+sdk_rev=6283b8bdb73b3c3ba10a923955ea14b83b93235e
 mesa_rev=1ba9874f478657ccf6da72ce55f0260164cc0bd0
 rust_rev=6283b8bdb73b3c3ba10a923955ea14b83b93235e
 git -C "$PS5_MESA_FORK" cat-file -e "$mesa_rev^{commit}"

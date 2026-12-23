@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../rust"
 variant=${1:-host}
 case $variant in host|release) ;; *) exit 2 ;; esac
 target=x86_64-unknown-freebsd
-sdk=b83202be73e930050e00de0f1b4d9ec46c0391bf
+sdk=6283b8bdb73b3c3ba10a923955ea14b83b93235e
 mesa=1ba9874f478657ccf6da72ce55f0260164cc0bd0
 rust_sdk=6283b8bdb73b3c3ba10a923955ea14b83b93235e
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/work/PS5_Vulkan

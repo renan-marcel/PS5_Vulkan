@@ -79,8 +79,8 @@ amostra. `residual` cobre o intervalo entre a submissão e o início da espera.
 
 ## Validar uma nova versão do SDK
 
-1. Preserve o manifesto anterior. O SDK C do teste é `b83202b` e a verificação
-   do SDK Rust usa a tag `v1.7.1`. Registre os dois hashes, o Mesa e o compilador.
+1. Preserve o manifesto anterior. O SDK C do teste e a verificação do SDK Rust
+   usam a tag `v1.7.1` (`6283b8b`). Registre o hash, o Mesa e o compilador.
 2. Em árvore isolada, confira os pins de `tools/rust-test.sh` e
    `tools/rust-radv.sh` e recompile as dependências que usam o SDK.
    Verifique a ligação e a inspeção FSELF antes da execução.

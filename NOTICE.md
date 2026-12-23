@@ -5,8 +5,8 @@
 The application build uses LLVM/Clang/lld, zlib 1.3.2, and my fork of the
 public [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk)
 (`../PS5_PayloadSDK`, at the revision `tools/setup-native-dependencies.sh`
-pins). The fork's setup downloads SDK v0.42 after verifying SHA-256
-`8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da`, then installs
+pins). The fork's setup downloads SDK v0.45 after verifying SHA-256
+`5fac64093d0e3e69f2584ce7935f24f703f622d9681f1495c85b9f00d1291a2c`, then installs
 the fork's headers and its PS5 platform layer over it; both are GPL-3.0-or-later
 like the SDK.
 It downloads zlib 1.3.2 from the upstream source archive after verifying
