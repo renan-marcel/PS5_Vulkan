@@ -90,7 +90,7 @@ if ! "$sdk_root/bin/prospero-lld" "${psbc_linker_script[@]}" --eh-frame-hdr --er
         -e _start -o "$work/vk_runtime_smoke.ps5.elf" \
         "$work/app_crt.o" "$work/app_cpp_runtime.o" "$work/smoke.ps5.o" \
         --whole-archive "$runtime/lib/libvk_runtime.ps5.a" --no-whole-archive \
-        "${psbc_link_inputs[@]}" \
+        "${psbc_link_inputs[@]}" "$sdk_root/target/lib/libps5platform.a" \
         --as-needed "$sdk_root"/target/lib/*.so > "$log" 2>&1; then
     undefined=$(grep -oE "undefined symbol: .*" "$log" | sed 's/^undefined symbol: /  /' | sort -u || true)
     duplicate=$(grep -oE "duplicate symbol: .*" "$log" | sed 's/^duplicate symbol: /  /' | sort -u || true)

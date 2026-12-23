@@ -228,7 +228,12 @@ if (( vulkan_driver )); then
     driver_include=(-I "$opengl_sdk/third_party/Vulkan-Headers/include" -I "$root/driver/tests"
         -I "$root/driver")
     # Mesa's weak entry points resolve at link time (tools/check-vulkan-runtime.sh).
-    driver_link_flags=(--no-dynamic-linker -z nodynamic-undefined-weak)
+    driver_link_flags=(--no-dynamic-linker)
+    # LLD 18 and 19 already use the required weak-symbol behavior and warn
+    # on the newer explicit setting (see check-vulkan-runtime.sh).
+    if [[ ! $("$sdk_root/bin/prospero-lld" --version) =~ LLD[[:space:]]1[89]\. ]]; then
+        driver_link_flags+=(-z nodynamic-undefined-weak)
+    fi
     driver_link_inputs=(--whole-archive "${driver_archives[@]}" --no-whole-archive)
     compiler_link_inputs=(-L "$sdk_root/target/lib" --start-group "$driver_compiler"
         "$root/.deps/native/psbc/lib/libpsbc_support.ps5.a" "${psbc_runtime_archives[@]}"

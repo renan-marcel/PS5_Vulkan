@@ -690,7 +690,7 @@ ps5_link() {
             "$work/app_crt.o" "$work/app_cpp_runtime.o" "$work/${test}.ps5.o" \
             "$work/ps5vk_triangle.ps5.o" "$work/ps5vk_compute.ps5.o" \
             --whole-archive "$driver/ps5/libps5vk.ps5.a" "$runtime/lib/libvk_runtime.ps5.a" --no-whole-archive \
-            "${driver_compiler_inputs[@]}" "${agc_stubs[@]}" \
+            "${driver_compiler_inputs[@]}" "$sdk_root/target/lib/libps5platform.a" "${agc_stubs[@]}" \
             --as-needed "$sdk_root"/target/lib/*.so > "$log" 2>&1; then
         echo "$test PS5 link: FAIL"
         grep -oE "(undefined|duplicate) symbol: .*" "$log" | sort -u | head -n 40

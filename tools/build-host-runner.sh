@@ -54,8 +54,6 @@ source "$root/tools/sdk-root.sh"
 sdk=$(cd -- "$(ps5vk_opengl_sdk "$root")" && pwd)
 psbc="$sdk/third_party/opengnm-psbc"
 writer="$root/build/psbc-cli/ps5_agc_package.o"
-[[ -f $psbc/libpsbc.a && -f $writer ]] ||
-    { echo "missing $psbc/libpsbc.a or $writer; run tools/build-psbc-cli.sh" >&2; exit 2; }
 compiler_archive="$psbc/libpsbc.a"
 
 definitions=(-DAGC_LINKED_CANARY=1 -DAGC_TEST_RUNNER=1 -DAGC_OUTPUT_4K=1 -DAGC_LIVE_SUBMIT_ARMED=1
@@ -91,8 +89,11 @@ if [[ $mode == driver ]]; then
     link_inputs=(-Wl,--whole-archive "$driver/host/libps5vk.a" "$runtime/lib/libvk_runtime.a"
         -Wl,--no-whole-archive)
     compiler_archive="$driver/host/libpsbc_driver.pic.a"
+    writer="$driver/host/ps5_agc_package.o"
 else
     output="$root/build/host/runner_host"
+    [[ -f $compiler_archive && -f $writer ]] ||
+        { echo "missing $compiler_archive or $writer; run tools/build-psbc-cli.sh" >&2; exit 2; }
 fi
 
 mkdir -p "$(dirname -- "$output")"

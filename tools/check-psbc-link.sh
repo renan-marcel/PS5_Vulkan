@@ -61,7 +61,7 @@ if ! "$sdk_root/bin/prospero-lld" "${psbc_linker_script[@]}" --eh-frame-hdr --er
         --why-extract="$work/why-extract.txt" \
         -e _start -o "$work/link-probe.elf" \
         "$work/app_crt.o" "$work/app_cpp_runtime.o" "$work/link_probe.o" \
-        "${psbc_link_inputs[@]}" \
+        "${psbc_link_inputs[@]}" "$sdk_root/target/lib/libps5platform.a" \
         --as-needed "$sdk_root"/target/lib/*.so > "$log" 2>&1; then
     undefined=$(grep -oE "undefined symbol: .*" "$log" | sed 's/^undefined symbol: /  /' | sort -u || true)
     echo "link check: FAIL"
