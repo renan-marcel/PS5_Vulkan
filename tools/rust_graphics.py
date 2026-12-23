@@ -38,7 +38,7 @@ def summarize(text):
         raise ValueError("Missing or duplicate graphics configuration")
     title, revision = banner[0]
     passes, width, height = map(int, config[0])
-    if (passes, width, height) not in ((4, 320, 180), (4, 1920, 1080), (4, 3840, 2160)):
+    if passes not in (4, 5) or (width, height) not in ((320, 180), (1920, 1080), (3840, 2160)):
         raise ValueError("Unexpected target")
     lines = text.splitlines()
     if f"surface {width}x{height} BGRA8=1 FIFO=1" not in lines or lines[-6:] != [
@@ -54,6 +54,9 @@ def summarize(text):
     replacement_ns = 0
     replacements_verified = 0
     durations = []
+    loops = 32
+    window = []
+    hold = False
     for line in lines:
         if line.startswith("gfx-replace "):
             match = re.fullmatch(r"gfx-replace pass=(\d+) ns=(\d+)", line)
@@ -64,15 +67,23 @@ def summarize(text):
         elif line.startswith("gfx "):
             match = ROW.fullmatch(line)
             lap, frame = divmod(frames, 600)
-            profile = "mixed" if lap == 3 else names[frame // 50]
+            profile = "adaptive" if lap == 4 else "mixed" if lap == 3 else names[frame // 50]
+            work = (128, 65536, 8, loops) if lap == 4 else PROFILES[profile]
             if (not match or checked != frames or lap != len(durations)
                     or (int(match[1]), int(match[2]), match[3]) != (lap, frame, profile)
-                    or tuple(map(int, match.groups()[3:7])) != PROFILES[profile]):
+                    or tuple(map(int, match.groups()[3:7])) != work):
                 raise ValueError(f"Invalid workload at frame {frames}")
             phases = tuple(map(int, match.groups()[7:]))
             if not 0 < sum(phases) <= 120_000_000_000:
                 raise ValueError("Invalid clock interval")
-            groups.setdefault(profile, []).append(phases)
+            groups.setdefault((profile, work), []).append(phases)
+            if lap == 4 and not hold:
+                window.append(sum(phases[2:5]))
+                if len(window) == 30:
+                    hold = loops >= 1024 or sum(window) >= 1_000_000_000 or max(window) >= 80_000_000
+                    if not hold:
+                        loops *= 2
+                    window.clear()
             frames += 1
         elif line.startswith("frame="):
             if re.fullmatch(r"frame=300 op=7 image=\d+ result=0", line):
@@ -95,13 +106,17 @@ def summarize(text):
             elapsed = int(match[1])
             durations.append(dict(elapsed_ms=elapsed, fps=round(600000 / elapsed, 3),
                                   replacement_ns=replacement_ns))
-            for name, rows in groups.items():
+            for (name, work), rows in groups.items():
                 values = sorted(sum(row) for row in rows)
                 n = len(values)
                 entry = dict(title=title, width=width, height=height, lap=number - 1,
-                             profile=name, frames=n, median_ns=median(values),
+                             profile=name, draws=work[0], triangles=work[1], layers=work[2], loops=work[3],
+                             frames=n, median_ns=median(values),
                              p95_ns=values[(95*n-1)//100], p99_ns=values[(99*n-1)//100],
                              max_ns=values[-1], over_33ms=sum(v > 33_000_000 for v in values))
+                active = sorted(sum(row[2:5]) for row in rows)
+                entry["submit_to_wait_median_ns"] = median(active)
+                entry["submit_to_wait_p95_ns"] = active[(95*n-1)//100]
                 for key, column in zip(PHASES, zip(*rows), strict=True):
                     entry[key + "_median_ns"] = median(column)
                 results.append(entry)
