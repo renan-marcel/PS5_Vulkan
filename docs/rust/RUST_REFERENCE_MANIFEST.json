@@ -1,0 +1,185 @@
+{
+  "version": "1.0.0-rc.1",
+  "revision": "1e0e9eacffcc69d5368e15d97996ac44e14e4fc1",
+  "sdk": "b83202be73e930050e00de0f1b4d9ec46c0391bf",
+  "mesa": "1ba9874f478657ccf6da72ce55f0260164cc0bd0",
+  "rust": "1.91.1",
+  "source_sha256": "85ce107a4d022c6f7294bd2a3bb2d03f5f86af25d517c0b0c96ea9cbd4bf8eae",
+  "control": "C++",
+  "runs": [
+    {
+      "title": "PPSA99041",
+      "driver": "ps5vk",
+      "eboot_sha256": "6321e2358b192ec0a967b9fea7587149fe11b3566e554eff27cd794f1fca5517",
+      "files": 572,
+      "driver_sha256": "39c83d7ed43decdcfd7cdcc607ff314d6f2e233c5e341bfaf18b62e1accbbeb3",
+      "log_sha256": "0d127ab9120ad89abc32780c09cd4aa6966e7680c220c7a3a3bca176d88585ee",
+      "metrics": {
+        "revision": "1e0e9eacffcc69d5368e15d97996ac44e14e4fc1",
+        "buffer_bytes": 8448,
+        "cpp": {
+          "total_ns": {
+            "first": 106727,
+            "median": 73129.0,
+            "p95": 86761
+          },
+          "submit_ns": {
+            "first": 11145,
+            "median": 4731.0,
+            "p95": 5372
+          },
+          "wait_ns": {
+            "first": 2886,
+            "median": 1924.0,
+            "p95": 2325
+          },
+          "other_ns": {
+            "first": 92696,
+            "median": 66433.5,
+            "p95": 79464
+          }
+        },
+        "rust": {
+          "total_ns": {
+            "first": 76417,
+            "median": 73009.0,
+            "p95": 84997
+          },
+          "submit_ns": {
+            "first": 5132,
+            "median": 4731.0,
+            "p95": 5212
+          },
+          "wait_ns": {
+            "first": 2405,
+            "median": 1845.0,
+            "p95": 2245
+          },
+          "other_ns": {
+            "first": 68880,
+            "median": 66274.0,
+            "p95": 78341
+          }
+        }
+      },
+      "passed": 256,
+      "failed": 0,
+      "skipped": 0,
+      "readbacks": 384,
+      "concatenated_sha256": "1a2959d652a34c2088ae9c2642ff24104925edbcb0e94d00a4e2540cc0db4bc3",
+      "pid": 124
+    },
+    {
+      "title": "PPSA99040",
+      "driver": "radv",
+      "eboot_sha256": "29cf65f46a4c2ddf2650062811cd53965cc02e01ae8a93607a3ee415357b6be8",
+      "files": 572,
+      "driver_sha256": "aa1b71d7e26123bc518dd11ee9889dc423a1bddd43fb82d2310efa4683ebc949",
+      "log_sha256": "dc0c468925add6c8a6cd1c9769d74e208d1a88c9813b84eb6e412177f356b1ca",
+      "metrics": {
+        "revision": "1e0e9eacffcc69d5368e15d97996ac44e14e4fc1",
+        "buffer_bytes": 8208,
+        "cpp": {
+          "total_ns": {
+            "first": 2861098,
+            "median": 130622.0,
+            "p95": 142810
+          },
+          "submit_ns": {
+            "first": 138481,
+            "median": 17721.0,
+            "p95": 20047
+          },
+          "wait_ns": {
+            "first": 15796,
+            "median": 13551.0,
+            "p95": 15395
+          },
+          "other_ns": {
+            "first": 2706821,
+            "median": 98868.5,
+            "p95": 110735
+          }
+        },
+        "rust": {
+          "total_ns": {
+            "first": 147621,
+            "median": 130622.0,
+            "p95": 150989
+          },
+          "submit_ns": {
+            "first": 19324,
+            "median": 17882.0,
+            "p95": 20126
+          },
+          "wait_ns": {
+            "first": 12670,
+            "median": 13551.0,
+            "p95": 16037
+          },
+          "other_ns": {
+            "first": 115627,
+            "median": 99149.5,
+            "p95": 109373
+          }
+        }
+      },
+      "passed": 256,
+      "failed": 0,
+      "skipped": 0,
+      "readbacks": 384,
+      "concatenated_sha256": "1a2959d652a34c2088ae9c2642ff24104925edbcb0e94d00a4e2540cc0db4bc3",
+      "pid": 125
+    },
+    {
+      "title": "PPSA99044",
+      "driver": "ps5vk",
+      "eboot_sha256": "748c15ff2dad0d60ffd54dcb26f8f8ce2055538915a8982fb408d30bb1c3c539",
+      "files": 571,
+      "driver_sha256": "39c83d7ed43decdcfd7cdcc607ff314d6f2e233c5e341bfaf18b62e1accbbeb3",
+      "log_sha256": "23e75de1a578c80b4f3a5a2f2dbc5213e4950bb9d43b5e1c4eec5ad93e556698",
+      "elapsed_ms": 9991,
+      "frames": 600,
+      "samples": 1800,
+      "replacements": 1,
+      "pid": 123
+    },
+    {
+      "title": "PPSA99042",
+      "revision": "3b6f8b99f806153b159aeafaad88964ff00c3d90",
+      "driver": "radv",
+      "eboot_sha256": "5464012fcd478630f1adad5dd7ca70560a03b2677d341be24e1d2819de351fa8",
+      "log_sha256": "8d4275a551cf62ea939d4b4eff0e0fbaff71ebd6d44b9cc9e6670a262d7f725c",
+      "frames": 600,
+      "samples": 1800,
+      "replacements": 1,
+      "elapsed_ms": 10040,
+      "pid": 122
+    },
+    {
+      "title": "PPSA99043",
+      "revision": "3b6f8b99f806153b159aeafaad88964ff00c3d90",
+      "driver": "ps5vk",
+      "eboot_sha256": "cb596d83d7ee164185bb6d39fe0683938e13d7f8399a06f832503b819ec8e2e4",
+      "log_sha256": "a7666ba765d6246ba2d9f23ed5e19a92690e663eff9ea9270c8387102e049c22",
+      "frames": 0,
+      "setup": -11,
+      "status": "unsupported 1920x1080 mode",
+      "pid": 121
+    }
+  ],
+  "consumer_archive_sha256": "63c5fdeef531ad385b67470f4da2fe81c4d2ea26fa448332575272378f37f535",
+  "host": {
+    "rounds": 10,
+    "cases_per_round": 256,
+    "readbacks_per_round": 384,
+    "frames_per_round": 600,
+    "offline_pairs_of_examples": 10
+  },
+  "consumer_binaries": {
+    "host/libvkr_reference.a": "3cb6fbab496a384da6dfe53aa072af68742a95e5b4ec648e9e574c4e370f9fd0",
+    "host/query": "6ce7e87bca3b180625e4eb7af493da6935dbc136362b7ecdbbfee5b848afaaf8",
+    "host/transfer": "406ace8b143e1fb830407bf21478d2650eb36e677913ccec70312926cfb809ae",
+    "ps5/libvkr_reference.a": "63c5fdeef531ad385b67470f4da2fe81c4d2ea26fa448332575272378f37f535"
+  }
+}

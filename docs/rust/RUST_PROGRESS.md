@@ -176,3 +176,7 @@ As 384 leituras coincidiram com o lavapipe e a referência Python.
 Host com 600 quadros e 1800 amostras em superfície virtual. Alvo com zero erros estáticos.
 PS5, PID 169, 600 quadros em 10009 ms, 1800 amostras corretas e uma
 recriação em 1080p FIFO. Timeout e indisponibilidade simulados no host.
+
+## 2026-12-23 — VKR-106–135
+
+[Aplicação de referência 1.0.0-rc.1](RUST_REFERENCE.md) com resultados por driver, limites de apresentação e manifesto.
