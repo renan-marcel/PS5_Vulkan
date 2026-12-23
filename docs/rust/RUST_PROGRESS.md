@@ -343,3 +343,21 @@ O mesmo defeito existia na bateria 758b94c e afetava o quadro 0 das rodadas.
 | --- | --- | --- |
 | PPSA99042 | `46ab1490f46b8e5ca2c315c3cb317d0f67188117e2bd103f292b6fc9b6ac4cd7` | `3be0dd7c94f9d60ffa5dcb0406b4d5899bb7aea229e1f781dc7725e792780701` |
 | PPSA99044 | `b8549c36f367d6834b767536c96c104c70354dd9940bfc6c9dc16043fa7dac51` | `69bf8d3422b9821b611f64f1fd65804496faba2b4e0a6aa850909fb5fd0e0287` |
+
+## 2026-12-23 — Referência Rust v1.7.1
+
+Os scripts passam a conferir a tag Rust v1.7.1 (6283b8b) no lugar da v1.1.0.
+A tag continua sendo referência: `probe`, `ps5-vulkan-sys` e `template` não
+ligam `ps5-sys` nem `ps5-platform`. O SDK C dos títulos Rust continua b83202be
+e o Mesa continua 1ba9874f.
+
+| Verificação em 561578d | Estado | Observação |
+| --- | --- | --- |
+| rust-test.ps1, host e release | OK | VKR-001 a VKR-005 e as três falhas esperadas |
+| make, inspect e test com SDK C 88d6e41 | OK | Controle, pin atual de setup-native-dependencies.sh |
+| make, inspect e test com SDK C 6283b8b | OK | Mesmo tamanho de eboot.bin e mesmos 48 símbolos indefinidos do controle |
+
+A compilação nativa usou cópias temporárias e o aplicativo padrão PPSA99999.
+O pin C do projeto não mudou. Drivers ps5vk e RADV, títulos Rust ligados e
+console ficaram fora desta verificação. Em make test, 5 dos 60 testes Python
+foram pulados nas duas bases.
