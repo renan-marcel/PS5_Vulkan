@@ -12,10 +12,12 @@ import time
 from pathlib import Path
 
 from ps5_console import load_settings
+from rust_metrics import summarize
 
 TITLE = "PPSA99032"
 EXTENDED = "PPSA99033"
-EXTENDED_TITLES = (EXTENDED, "PPSA99037", "PPSA99040", "PPSA99041")
+REFERENCES = ("PPSA99040", "PPSA99041")
+EXTENDED_TITLES = (EXTENDED, "PPSA99037", *REFERENCES)
 QUEUE = "rust-queue.txt"
 
 
@@ -130,6 +132,15 @@ def collect(remote, out, revision):
         (out / name).write_bytes(remote.transfer(name))
     jobs = parse_queue((out / QUEUE).read_bytes(), remote.title in EXTENDED_TITLES)
     check((out / "rust-cases.jsonl").read_bytes(), jobs, revision)
+    if remote.title in REFERENCES:
+        text = (out / "vulkan-init.txt").read_text(encoding="utf-8")
+        metrics = summarize(text)
+        banner = f"{remote.title} build={revision} jobs={len(jobs)} "
+        if metrics["revision"] != revision or not any(line.startswith(banner) for line in text.splitlines()):
+            raise ValueError("Unexpected reference title, build or queue length")
+        if not (out / "rust-probe.txt").read_bytes().rstrip().endswith(b"\nresult=OK"):
+            raise ValueError("Rust callback failed")
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     for i, (kind, arg) in enumerate(jobs, 1):
         if kind == "buffer":
             continue

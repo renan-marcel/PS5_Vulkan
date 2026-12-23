@@ -94,16 +94,16 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(report["presentation"], "OK" if i == 3 else "unconfirmed")
 
     def test_rust_present_fresh_title(self):
-        title = "PPSA99035"
-        self.assertEqual(report_filename(title), "vulkan-init.txt")
-        self.assertEqual(classify("launch " + title), "context")
-        with tempfile.TemporaryDirectory() as tmp:
-            recorder = Recorder(Path(tmp))
-            frames = "".join(f"frame={i} op=6 image={i%3} result=0\n" for i in range(600))
-            tail = ("presentation verified=600 samples=1800 replacements=1 elapsed_ms=10000 rc=0\n"
-                    "presentation cleanup complete\nend vkDestroyDevice\nend vkDestroyInstance\nresult=OK\n")
-            recorder.snapshot(title, "1", (frames + tail).encode())
-            self.assertEqual(recorder.state["titles"][title]["presentation"], "OK")
+        for title in ("PPSA99035", "PPSA99042", "PPSA99043"):
+            self.assertEqual(report_filename(title), "vulkan-init.txt")
+            self.assertEqual(classify("launch " + title), "context")
+            with tempfile.TemporaryDirectory() as tmp:
+                recorder = Recorder(Path(tmp))
+                frames = "".join(f"frame={i} op=6 image={i%3} result=0\n" for i in range(600))
+                tail = ("presentation verified=600 samples=1800 replacements=1 elapsed_ms=10000 rc=0\n"
+                        "presentation cleanup complete\nend vkDestroyDevice\nend vkDestroyInstance\nresult=OK\n")
+                recorder.snapshot(title, "1", (frames + tail).encode())
+                self.assertEqual(recorder.state["titles"][title]["presentation"], "OK")
 
     def test_batch_progress(self):
         self.assertIn("PPSA99037", TITLES)
@@ -111,7 +111,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(classify("launch PPSA99037"), "context")
         self.assertEqual(classify("launch PPSA99033"), "context")
         self.assertEqual(classify("launch PPSA99032"), "context")
-        for title in ("PPSA99032", "PPSA99033", "PPSA99037"):
+        for title in ("PPSA99032", "PPSA99033", "PPSA99037", "PPSA99040", "PPSA99041"):
             with tempfile.TemporaryDirectory() as tmp:
                 recorder = Recorder(Path(tmp))
                 data = b"case 1 begin buffer arg=4\ncase 1 end PASS\ncase 2 begin triangle arg=0\n"

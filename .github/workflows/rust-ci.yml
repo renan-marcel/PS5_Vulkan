@@ -5,12 +5,16 @@ name: Rust probe
 on:
   push:
     paths:
+      - 'tools/rust_*.py'
+      - 'tests/test_rust*.py'
       - 'rust/**'
       - '.github/workflows/rust-*.yml'
       - 'tools/rust-*'
       - 'docker/rust-test/**'
   pull_request:
     paths:
+      - 'tools/rust_*.py'
+      - 'tests/test_rust*.py'
       - 'rust/**'
       - '.github/workflows/rust-*.yml'
       - 'tools/rust-*'
@@ -53,6 +57,7 @@ jobs:
             output/cargo-target
           key: cargo-x86_64-unknown-linux-gnu-host-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
       - run: bash tools/rust-test.sh host
+      - run: python3 -m unittest discover -s tests -p 'test_rust*.py'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: vulkan-rust-${{ env.short }}-native-host

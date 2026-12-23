@@ -14,6 +14,8 @@ title_override=${3:-}
 backend=radv
 candidate=false
 case "$mode" in
+    radv-present) candidate=true; title=PPSA99042; mode=present ;;
+    ps5vk-present) candidate=true; backend=ps5vk; title=PPSA99043; mode=present ;;
     radv-reference) candidate=true; title=PPSA99040; mode=batch ;;
     ps5vk-reference) candidate=true; backend=ps5vk; title=PPSA99041; mode=batch ;;
     radv-extensions) title=PPSA99038; mode=query ;;
@@ -28,10 +30,10 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected radv-present, ps5vk-present, radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
-    [[ $mode == present && $title_override == PPSA99035 ]] || {
+    [[ $title == PPSA99034 && $title_override == PPSA99035 ]] || {
         echo 'A title override is supported only for the isolated PPSA99035 presentation build' >&2
         exit 2
     }
@@ -175,8 +177,15 @@ if [[ $mode != link ]]; then
             run bash tools/rust-present.sh "$out" "$host" "$rev" "$title"
             product_code=PS5VKRUST0000009
             if [[ $title == PPSA99035 ]]; then product_code=PS5VKRUST0000010; fi
-            run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product_code/g;s/Rust Query/Rust Present/g" sce_sys/param.json
+            label="Rust Present"
+            if $candidate; then
+                product_code=PS5VKRUST0000017
+                if [[ $backend == ps5vk ]]; then product_code=PS5VKRUST0000018; fi
+                label="Rust $backend Present"
+            fi
+            run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product_code/g;s/Rust Query/$label/g" sce_sys/param.json
             run cp rust/samples/present/main.cpp src/main.cpp
+            run sed -i "s/vk_icdGetInstanceProcAddr/$resolver/g" src/main.cpp
         elif [[ $mode == batch ]]; then
             extra+=(-DCOMPARE_FILL -DRUST_BATCH)
             if $candidate; then
@@ -285,7 +294,7 @@ if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]
     grep " U $symbol$" "$logs/init.nm"
     grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
 fi
-if $candidate; then
+if $candidate && [[ $mode == batch ]]; then
     grep ' U vkr_reference$' "$logs/init.nm"
     grep -E " [tT] vkr_reference$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
 fi

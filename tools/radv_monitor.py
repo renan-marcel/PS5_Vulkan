@@ -17,7 +17,8 @@ import time
 
 from ps5_console import ROOT, load_settings, split_lines
 
-TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", "PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036", "PPSA99037", "PPSA99040", "PPSA99041")
+RUST_TITLES = tuple(f"PPSA990{i}" for i in range(30, 44))
+TITLES = ("PPSA99014", "PPSA99024", "PPSA99025", *RUST_TITLES)
 END = re.compile(r"RADV smoke test ends: (\d+) passed, (\d+) failed")
 FAULT = re.compile(r"\b(?:SIGSYS|SIGSEGV|SIGABRT|SIGBUS|SIGILL|signal[: ]+\d+|fatal trap|"
                    r"page fault|gpu fault|backtrace|coredump|CE-\d+-\d+)\b", re.I)
@@ -36,8 +37,7 @@ def parse_report(text):
 
 
 def report_filename(title):
-    present_titles = {"PPSA99030", "PPSA99031", "PPSA99032", "PPSA99033", "PPSA99034", "PPSA99035", "PPSA99036", "PPSA99037", "PPSA99040", "PPSA99041"}
-    return "vulkan-init.txt" if title in present_titles else "radv-smoke.txt"
+    return "vulkan-init.txt" if title in RUST_TITLES else "radv-smoke.txt"
 
 
 def classify(line):
@@ -124,7 +124,7 @@ class Recorder:
                               passed=sum(v == "PASS" for v in ended.values()),
                               failed=sum(v in ("FAIL", "PENDING") for v in ended.values()),
                               skipped=sum(v == "SKIP" for v in ended.values()), cases=ended)
-            if stream == "titles" and title in {"PPSA99034", "PPSA99035"}:
+            if stream == "titles" and title in {"PPSA99034", "PPSA99035", "PPSA99042", "PPSA99043"}:
                 frames = re.findall(r"^frame=(\d+) op=6 image=\d+ result=0$", text, re.M)
                 summary = re.search(r"^presentation verified=600 samples=1800 replacements=1 "
                                     r"elapsed_ms=(\d+) rc=0$", text, re.M)
