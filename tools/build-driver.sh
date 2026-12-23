@@ -116,8 +116,10 @@ root = pathlib.Path(sys.argv[1])
 common = [root / "driver" / name for name in
           ("ps5vk_pipeline.c", "ps5vk_compute.c", "ps5vk_nir.c", "ps5vk_shader_cache.c",
            "ps5vk_shader_cache.h", "ps5vk_private.h")]
-common += [root / ".deps/native/psbc/include/psbc_compile.h"]
-lines = []
+interface = root / ".deps/native/psbc/include/psbc_compile.h"
+common += [interface]
+# Both the original SDK and the newer compiler with sample shading are used.
+lines = ["#define PS5VK_HAS_PS_ITER_SAMPLES " + str(int("ps_iter_samples;" in interface.read_text()))]
 for target, compiler, flags in (
     ("PS5", root / ".deps/native/psbc/lib/libpsbc.ps5.a", sys.argv[3]),
     ("HOST", pathlib.Path(sys.argv[2]), sys.argv[4])):

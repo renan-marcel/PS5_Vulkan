@@ -129,6 +129,9 @@ ps5vk_shader_cache_key(const uint32_t *words, size_t size, const PsbcCompileOpti
       FIELD(descriptor_bindings[i].offset); FIELD(descriptor_bindings[i].stride);
    }
    FIELD(rasterization_samples); FIELD(spi_shader_col_format);
+#if PS5VK_HAS_PS_ITER_SAMPLES
+   FIELD(ps_iter_samples);
+#endif
    FIELD(color_is_int8); FIELD(color_is_int10); FIELD(gallium_buffer_arrays);
    FIELD(compute_private_buffer); FIELD(compute_buffer_spills);
    FIELD(specialization_entry_count); FIELD(specialization_data_size);

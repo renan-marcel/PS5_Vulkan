@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Mihawk-99
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ps5vk_shader_cache.h"
+#include "ps5vk_cache_build.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,9 @@ int main(void)
    CHANGED(options.vertex_attributes[0].stride++, options.vertex_attributes[0].stride--);
    CHANGED(options.descriptor_bindings[0].offset++, options.descriptor_bindings[0].offset--);
    CHANGED(options.spi_shader_col_format++, options.spi_shader_col_format--);
+#if PS5VK_HAS_PS_ITER_SAMPLES
+   CHANGED(options.ps_iter_samples = 2, options.ps_iter_samples = 0);
+#endif
 #undef CHANGED
    unlink(key.path);
    PsbcShaderOutput output = {0};
