@@ -24,7 +24,10 @@ verify
 base=${OUTPUT_ROOT:-/output/vulkan-rust}
 out=$base/$sha/native/$variant/$(date -u +%Y%m%d-%H%M%S)
 mkdir -p "$(dirname "$out")"
-mkdir "$out"
+# Parallel backend builds can start within the same UTC second.
+if ! mkdir "$out" 2>/dev/null; then
+    out=$(mktemp -d "$out.XXXXXX")
+fi
 mkdir "$out"/{artifacts,logs,reports}
 export CARGO_TARGET_DIR=$out/cargo-target
 a=$out/artifacts

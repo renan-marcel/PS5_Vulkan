@@ -74,7 +74,10 @@ fi
 out=/output/vulkan-rust/${rev:0:7}/$variant/$(date -u +%Y%m%d-%H%M%S)
 echo "$out"
 mkdir -p "$(dirname "$out")"
-mkdir "$out"
+# Parallel backend builds can start within the same UTC second.
+if ! mkdir "$out" 2>/dev/null; then
+    out=$(mktemp -d "$out.XXXXXX")
+fi
 mkdir "$out"/{logs,artifacts,reports}
 logs=$out/logs
 manifest=$out/reports/manifest.txt
