@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "vkr-reference"
 version = "1.0.0-rc.1"
@@ -14,6 +12,3 @@ doctest = false
 
 [dependencies]
 ps5vk-probe = { path = "../probe" }
-
-[profile.release]
-panic = "abort"

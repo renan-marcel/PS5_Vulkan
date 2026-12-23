@@ -1,5 +1,5 @@
 [workspace]
-members = ["probe", "ps5-vulkan-sys"]
+members = ["probe", "ps5-vulkan-sys", "template"]
 resolver = "3"
 
 [profile.dev]

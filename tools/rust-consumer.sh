@@ -8,7 +8,7 @@ out=$(realpath -m "${1:?new output directory}")
 headers=$(realpath "${2:?Vulkan include directory}")
 mkdir -p "$out"
 mkdir "$out/source"
-git archive HEAD LICENSE NOTICE.md rust/{probe,ps5-vulkan-sys,template,rust-toolchain.toml} \
+git archive HEAD LICENSE NOTICE.md rust/{Cargo.toml,Cargo.lock,probe,ps5-vulkan-sys,template,rust-toolchain.toml} \
     rust/bridge/{fill.h,fill.hpp,control.hpp,radv-init.hpp,rust-query.hpp,rust-query.patch} \
     rust/tests/batch_vulkan.cpp | tar -xC "$out/source"
 git rev-parse HEAD >"$out/source/REVISION"
