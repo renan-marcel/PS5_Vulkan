@@ -1,4 +1,4 @@
-# Referência Vulkan com Rust 1.0.0-rc.1
+# Referência Vulkan com Rust 1.0.0
 
 Este pacote contém as fontes Rust, dois exemplos Linux com a mesma ponte
 C++ e um arquivo estático para ligação no PS5. A versão identifica a
