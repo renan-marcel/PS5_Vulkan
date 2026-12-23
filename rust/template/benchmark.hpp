@@ -8,7 +8,33 @@ struct Sample
 {
     Transfer transfer;
     uint64_t allocated{}, submit{}, wait{};
-    bool clock_error{};
+    bool clock_error{}, ready{}, pending{};
+    uint32_t owned{};
+
+    ~Sample()
+    {
+        if (!pending)
+            for (unsigned op = SRC_BUFFER; op <= DST_MEMORY; ++op)
+                if (owned & (1u << op))
+                    transfer.invoke(op, 0, 0, nullptr);
+    }
+
+    // Both allocations are host coherent. Erase old results outside the timed
+    // region so a missing fill or copy cannot pass by replaying a prior page.
+    bool clear()
+    {
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            void *ptr{};
+            if (transfer.MapMemory(transfer.device, transfer.memory[i], 0, 4096 + i * 4, 0, &ptr))
+                return false;
+            auto *words = static_cast<volatile uint32_t *>(ptr);
+            for (unsigned j = 0; j < 1024 + i; ++j)
+                words[j] = 0;
+            transfer.UnmapMemory(transfer.device, transfer.memory[i]);
+        }
+        return true;
+    }
 
     uint64_t now()
     {
@@ -22,13 +48,27 @@ struct Sample
 inline int32_t measured(void *ctx, uint32_t op, uint64_t a, uint64_t b, uint64_t *io) noexcept
 {
     auto &s = *static_cast<Sample *>(ctx);
+    if (op >= SRC_BUFFER && op <= DST_MEMORY)
+        return 0;
+    if (s.ready && (op == BUFFER || op == ALLOCATE || op == BIND))
+        return 0;
     const bool timed = op == SUBMIT || op == WAIT;
     const auto start = timed ? s.now() : 0;
     const auto rc = s.transfer.invoke(op, a, b, io);
     if (timed)
         (op == WAIT ? s.wait : s.submit) = s.now() - start;
-    if (op == ALLOCATE && rc == VK_SUCCESS)
-        s.allocated += io[0];
+    if (rc == VK_SUCCESS)
+    {
+        if (op == BUFFER)
+            s.owned |= 1u << (SRC_BUFFER + a);
+        if (op == ALLOCATE)
+        {
+            s.owned |= 1u << (SRC_MEMORY + a);
+            s.allocated += io[0];
+        }
+        if (op == SUBMIT || op == WAIT)
+            s.pending = op == SUBMIT;
+    }
     return int32_t(rc);
 }
 
@@ -36,17 +76,21 @@ inline int32_t benchmark(const Transfer &base, uint32_t types)
 {
     record(base.log, "reference build=%s bytes=4096 pairs=106", FILL_REV);
     uint32_t words[1024]{};
+    Sample arms[2]{{base}, {base}};
     // Pair 0 is the first use, pairs 1..5 warm up, pairs 6..105 are measured.
     for (unsigned i = 0; i < 106; ++i)
     {
         uint32_t diff[3]{UINT32_MAX, 0, 0};
         for (unsigned rust = 0; rust < 2; ++rust)
         {
-            Sample s{base};
+            auto &s = arms[rust];
+            if (s.ready && !s.clear())
+                return -1;
             s.transfer.log = nullptr;
             const auto start = s.now();
             const auto rc = rust ? vkr_reference(&s, measured, types, words, diff)
                                  : control(&s, measured, types, 4096, words, diff);
+            s.ready = rc == 0;
             const auto elapsed = s.now() - start;
             record(base.log, "sample %u %s rc=%d total=%llu submit=%llu wait=%llu allocated=%llu",
                    i, rust ? "rust" : "cpp", rc, (unsigned long long)elapsed,
@@ -60,5 +104,6 @@ inline int32_t benchmark(const Transfer &base, uint32_t types)
             }
         }
     }
+    record(base.log, "reuse buffers=4 allocations=4 samples=212");
     return 0;
 }
