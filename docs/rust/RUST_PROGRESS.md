@@ -180,3 +180,26 @@ recriação em 1080p FIFO. Timeout e indisponibilidade simulados no host.
 ## 2026-12-23 — VKR-106–135
 
 [Aplicação de referência 1.0.0-rc.1](RUST_REFERENCE.md) com resultados por driver, limites de apresentação e manifesto.
+
+## 2026-12-23 — Aceitação da referência Rust 1.0.0
+
+Os quatro títulos da matriz suportada passaram no PS5 com o código
+`b56cb09`. O [manifesto final](RUST_1_0_0_MANIFEST.json) registra os hashes
+dos artefatos e relatórios, as dependências e as medições desta versão.
+
+| Driver | Bateria | Apresentação FIFO a 59,940 Hz |
+| --- | --- | --- |
+| ps5vk | PPSA99041, 256/256 | PPSA99044, 3840×2160, 600 quadros em 9980 ms |
+| RADV debug | PPSA99040, 256/256 | PPSA99042, 1920×1080, 600 quadros em 9967 ms |
+
+As duas apresentações verificaram 1800 amostras e uma recriação de swapchain
+cada. O modo 1080p do ps5vk permanece fora da matriz, conforme o
+[ensaio da candidata](RUST_REFERENCE.md). Cada bateria produziu 384 leituras
+idênticas às do lavapipe e da candidata. A coleta parcial do PPSA99041 foi
+descartada e a mesma execução foi coletada novamente após o término.
+
+As dez rodadas de host passaram. O kit extraído sem rede reproduziu os
+hashes dos binários e passou dez pares de consulta e transferência.
+Os quatro FSELF tiveram zero erros estáticos. Para reproduzir, siga os
+[passos da candidata](RUST_REFERENCE.md#reprodução) em `b56cb09` e inclua
+`bash tools/rust-radv.sh /radv radv-present` nessa mesma revisão.
