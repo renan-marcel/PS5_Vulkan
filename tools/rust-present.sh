@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Mihawk-99
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
+tools=$(cd "$(dirname "$0")" && pwd)
 out=$1
 host=$2
 rev=$3
@@ -11,7 +12,7 @@ flags=()
 limit=45
 case "$scene" in
     scene) ;;
-    stress) flags+=(-DGRAPHICS_STRESS); limit=135 ;;
+    stress) flags+=(-DGRAPHICS_STRESS); limit=495 ;;
     *) exit 2 ;;
 esac
 dir=$out/reports/host-present
@@ -35,4 +36,8 @@ test -f "$VK_DRIVER_FILES"
 cd "$dir"
 timeout "$limit" ./host-vulkan | tee "$out/logs/host-present.txt"
 grep -F 'presentation verified=600 samples=1800 replacements=1' "$out/logs/host-present.txt"
+if [[ $scene == stress ]]; then
+    grep -F 'presentation verified=2400 samples=7200 replacements=4' "$out/logs/host-present.txt"
+    python3 "$tools/rust_graphics.py" "$out/logs/host-present.txt" --csv graphics.csv >graphics.json
+fi
 sha256sum *.spv mock host-vulkan > SHA256SUMS

@@ -26,11 +26,7 @@ static_assert([] {
 
 struct GraphicsRun
 {
-#ifdef HOST_PRESENT
-    static constexpr unsigned passes = 1;
-#else
     static constexpr unsigned passes = 4;
-#endif
     unsigned pass{};
     uint64_t times[8]{};
 
