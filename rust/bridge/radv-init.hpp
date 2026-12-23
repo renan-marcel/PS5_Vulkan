@@ -10,6 +10,9 @@
 #endif
 #ifdef FILL_REV
 #include "fill.h"
+#ifdef VKR_REFERENCE
+#include <time.h>
+#endif
 #ifdef RUST_PRESENT
 #include <cstring>
 #include <time.h>

@@ -223,6 +223,9 @@ inline int32_t transfer_step(void *ctx, uint32_t op, uint64_t a, uint64_t b, uin
     return int32_t(rc);
 }
 
+#ifdef VKR_REFERENCE
+#include "benchmark.hpp"
+#endif
 #ifdef RUST_PRESENT
 #include "present.hpp"
 #elif defined(RUST_BATCH)
@@ -245,6 +248,13 @@ inline int32_t transfer(PFN_vkGetInstanceProcAddr lookup, VkInstance instance,
     for (uint32_t i = 0; i < props.memoryTypeCount && i < 32; ++i)
         if ((props.memoryTypes[i].propertyFlags & flags) == flags)
             types |= 1u << i;
+#ifdef VKR_REFERENCE
+    if (auto status = benchmark(t, types))
+        return status;
+#ifndef RUST_BATCH
+    return 0;
+#endif
+#endif
 #ifdef RUST_PRESENT
     return present(lookup,instance,physical,get,t,types);
 #elif defined(RUST_BATCH)

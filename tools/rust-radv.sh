@@ -12,7 +12,10 @@ rev=$(git rev-parse HEAD)
 mode=${2:-link}
 title_override=${3:-}
 backend=radv
+candidate=false
 case "$mode" in
+    radv-reference) candidate=true; title=PPSA99040; mode=batch ;;
+    ps5vk-reference) candidate=true; backend=ps5vk; title=PPSA99041; mode=batch ;;
     radv-extensions) title=PPSA99038; mode=query ;;
     ps5vk-extensions) backend=ps5vk; title=PPSA99039; mode=query ;;
     ps5vk-batch256) backend=ps5vk; title=PPSA99037; mode=batch ;;
@@ -25,7 +28,7 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
     [[ $mode == present && $title_override == PPSA99035 ]] || {
@@ -97,6 +100,11 @@ host=$(head -1 "$logs/host.log")
 run bash tools/rust-test.sh release | tee "$logs/release.log"
 release=$(head -1 "$logs/release.log")
 (cd "$release" && sha256sum -c SHA256SUMS)
+if $candidate; then
+    mkdir "$out/headers"
+    run git -C "$PS5_MESA_FORK" archive "$mesa_rev" include/vulkan include/vk_video | tar -xC "$out/headers"
+    run bash tools/rust-consumer.sh "$out/consumer" "$out/headers/include"
+fi
 work=$(mktemp -d)
 git archive HEAD | tar -xC "$work"
 cd "$work"
@@ -116,7 +124,11 @@ if [[ $mode != link ]]; then
         run ./host-query | tee "$logs/host-query.txt"
     fi
 fi
-cp "$release/artifacts/libps5vk_probe.a" rust/
+if $candidate; then
+    cp "$out/consumer/build/ps5/libvkr_reference.a" rust/libps5vk_probe.a
+else
+    cp "$release/artifacts/libps5vk_probe.a" rust/
+fi
 export PATH=/usr/lib/llvm-19/bin:/usr/bin:/bin
 run make doctor
 run make deps
@@ -167,17 +179,25 @@ if [[ $mode != link ]]; then
             run cp rust/samples/present/main.cpp src/main.cpp
         elif [[ $mode == batch ]]; then
             extra+=(-DCOMPARE_FILL -DRUST_BATCH)
-            if [[ $backend == ps5vk ]]; then
+            if $candidate; then
+                extra+=(-DVKR_REFERENCE -I"$out/consumer/source/rust/template")
+            fi
+            if [[ $backend == ps5vk ]] || $candidate; then
                 run sed -i "s/PPSA99033/$title/g" rust/bridge/runner.hpp
             fi
             run bash tools/rust-batch.sh "$out" "$host" "$rev" "$title"
-            if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then
+            if [[ $title != PPSA99032 ]]; then
                 extra+=(-DBATCH_256)
                 product=PS5VKRUST0000008
                 label="Rust Runner 256"
                 if [[ $backend == ps5vk ]]; then
                     product=PS5VKRUST0000012
                     label="Rust ps5vk Runner"
+                fi
+                if $candidate; then
+                    product=PS5VKRUST0000015
+                    if [[ $backend == ps5vk ]]; then product=PS5VKRUST0000016; fi
+                    label="Rust $backend Reference"
                 fi
                 run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product/g;s/Rust Query/$label/g" sce_sys/param.json
             else
@@ -189,7 +209,7 @@ if [[ $mode != link ]]; then
                 run awk '$1 == "buffer"' "$out/reports/host-batch/rust-queue.txt" >"$out/reports/buffers.txt"
                 test "$(wc -l <"$out/reports/buffers.txt")" -eq 64
             fi
-            if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then
+            if [[ $title != PPSA99032 ]]; then
                 run sed -i 's/RUST VULKAN RUNNER/RUST VULKAN 256/' src/main.cpp
             fi
         elif [[ $mode == compare ]]; then
@@ -209,7 +229,7 @@ if [[ $mode != link ]]; then
     run cp -r dist/PPSA99027 "dist/$title"
     if [[ $mode == batch ]]; then
         queue="$out/reports/host-batch/rust-queue.txt"
-        if [[ $backend == ps5vk ]]; then queue="$out/reports/buffers.txt"; fi
+        if [[ $title == PPSA99037 ]]; then queue="$out/reports/buffers.txt"; fi
         run cp "$queue" "dist/$title/rust-queue.txt"
     fi
     run cp sce_sys/param.json "dist/$title/sce_sys/"
@@ -249,7 +269,7 @@ fi
 if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
     if [[ $mode == batch ]]; then
         queue_symbol=ps5vk_queue
-        if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then queue_symbol=ps5vk_queue256; fi
+        if [[ $title != PPSA99032 ]]; then queue_symbol=ps5vk_queue256; fi
         for symbol in "$queue_symbol" ps5vk_image; do
             grep " U $symbol$" "$logs/init.nm"
             grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
@@ -264,6 +284,10 @@ if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]
     fi
     grep " U $symbol$" "$logs/init.nm"
     grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
+fi
+if $candidate; then
+    grep ' U vkr_reference$' "$logs/init.nm"
+    grep -E " [tT] vkr_reference$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
 fi
 for symbol in ps5vk_rust_probe ps5vk_rust_callback probe_increment "$resolver" "${symbols[@]}"; do
     grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"

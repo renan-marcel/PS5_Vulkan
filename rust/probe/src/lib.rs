@@ -9,6 +9,8 @@ mod logic;
 mod present;
 mod query;
 
+pub use fill::ps5vk_compare;
+
 /// Increment modulo 2^32.
 #[unsafe(no_mangle)]
 pub extern "C" fn ps5vk_rust_probe(input: u32) -> u32 {

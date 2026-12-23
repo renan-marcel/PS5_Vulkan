@@ -17,7 +17,7 @@ for stage in vert frag; do
     sha256sum "$src" "$dir/$stage.spv" "rust/bridge/smoke_$stage.h" >>"$out/reports/shaders.sha256"
 done
 extra=()
-if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then
+if [[ $title != PPSA99032 ]]; then
     extra+=(-DBATCH_256)
     for src in rust/shaders/*; do
         file=$(basename "$src")
@@ -43,7 +43,7 @@ export VK_DRIVER_FILES
 VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)
 test -f "$VK_DRIVER_FILES"
 ./host-vulkan | tee "$out/logs/host-vulkan.txt"
-if [[ $title == PPSA99033 || $title == PPSA99037 ]]; then grep -Fx "batch pass=256 fail=0 skip=0" "$out/logs/host-vulkan.txt"; fi
+if [[ $title != PPSA99032 ]]; then grep -Fx "batch pass=256 fail=0 skip=0" "$out/logs/host-vulkan.txt"; fi
 for f in *-cpp.*; do cmp "$f" "${f/-cpp./-rust.}"; done
 python3 -B - "$title" "$rev" <<'PY' | tee "$out/logs/host-readback.txt"
 import sys
