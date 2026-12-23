@@ -262,7 +262,11 @@ struct Offscreen
         VkPipelineLayoutCreateInfo pl{};
         pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 #ifdef RUST_PRESENT
+#ifdef GRAPHICS_STRESS
+        VkPushConstantRange scene{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24};
+#else
         VkPushConstantRange scene{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 12};
+#endif
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &scene;
 #endif
@@ -306,6 +310,12 @@ struct Offscreen
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineColorBlendAttachmentState blend{};
         blend.colorWriteMask = 15;
+#ifdef GRAPHICS_STRESS
+        blend.blendEnable = VK_TRUE;
+        blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+#endif
         VkPipelineColorBlendStateCreateInfo cb{};
         cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         cb.attachmentCount = 1;

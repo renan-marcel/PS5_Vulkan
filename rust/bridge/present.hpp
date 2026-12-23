@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "offscreen.hpp"
+#ifdef GRAPHICS_STRESS
+#include "graphics.hpp"
+#endif
 
 inline bool supports(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, VkPhysicalDevice gpu,
                      const char *const *required, uint32_t n, std::FILE *log)
@@ -74,6 +77,12 @@ struct Presentation
     uint32_t count{}, index{}, verified{}, replaced{};
     uint64_t start{};
     bool keep{};
+#ifdef GRAPHICS_STRESS
+    GraphicsRun graphics{};
+    static constexpr uint64_t deadline = 120000;
+#else
+    static constexpr uint64_t deadline = 30000;
+#endif
     Offscreen render{base, types, 0, 3};
 #ifdef HOST_PRESENT
     uint32_t w = 320, h = 180;
@@ -343,10 +352,20 @@ struct Presentation
         begin.pClearValues = &clear;
         render.CmdBeginRenderPass(t.cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
         render.CmdBindPipeline(t.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, render.pipeline);
+#ifdef GRAPHICS_STRESS
+        const auto &l = graphics.load(frame);
+        const uint32_t scene[]{frame + graphics.pass * 600, w, h, l.grid, l.loops, l.layers};
+        CmdPushConstants(t.cmd, render.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof(scene), scene);
+        const uint32_t vertices = 6 * l.grid * l.grid * l.layers / l.draws;
+        for (unsigned draw = 0; draw < l.draws; ++draw)
+            render.CmdDraw(t.cmd, vertices, 1, draw * vertices, 0);
+#else
         const uint32_t scene[]{frame, w, h};
         CmdPushConstants(t.cmd, render.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(scene),
                          scene);
         render.CmdDraw(t.cmd, 3, 1, 0, 0);
+#endif
         render.CmdEndRenderPass(t.cmd);
         VkImageMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -388,7 +407,7 @@ struct Presentation
         switch (op)
         {
         case Acquire:
-            if (monotonic_ms() - start >= 30000)
+            if (monotonic_ms() - start >= deadline)
                 return VK_TIMEOUT;
             return AcquireNextImageKHR(t.device, chain, timeout, acquired, VK_NULL_HANDLE, &index);
         case Record:
@@ -421,6 +440,9 @@ struct Presentation
             return t.WaitForFences(t.device, 1, &t.fence, VK_TRUE, timeout);
         case Verify:
         {
+#ifdef GRAPHICS_STRESS
+            frame += graphics.pass * 600;
+#endif
             const uint32_t expected[]{0xffff0000u,
                                       0xff0000ffu | ((frame & 255) << 16) | ((frame >> 8) << 8),
                                       0xff0000ffu};
@@ -454,7 +476,24 @@ inline int32_t frameStep(void *ctx, uint32_t op, uint32_t frame, uint64_t timeou
     auto &p = *static_cast<Presentation *>(ctx);
     if (frame == 0 || op == Replace)
         record(p.base.log, "begin frame=%u op=%u", frame, op);
+#ifdef GRAPHICS_STRESS
+    const auto before = GraphicsRun::now();
+#endif
     auto rc = p.invoke(op, frame, timeout);
+#ifdef GRAPHICS_STRESS
+    const auto after = GraphicsRun::now();
+    if (op >= Acquire && op <= Verify)
+        p.graphics.times[op] = after - before;
+    if (op == Verify && rc == VK_SUCCESS)
+    {
+        p.graphics.sample(p.base.log, frame);
+        if (!before || after < before)
+            return -1;
+    }
+    if (op == Replace)
+        record(p.base.log, "gfx-replace pass=%u ns=%llu", p.graphics.pass,
+               (unsigned long long)(after - before));
+#endif
     if (rc != VK_SUCCESS || op == Verify || op == Replace)
         record(p.base.log, "frame=%u op=%u image=%u result=%d", frame, op, p.index, int(rc));
     return int32_t(rc);
@@ -470,20 +509,35 @@ inline int32_t present(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, Vk
     if (result == VK_SUCCESS)
         result = p.create();
     record(base.log, "presentation setup=%d", int(result));
-    p.start = monotonic_ms();
-    int rc = result == VK_SUCCESS && p.start ? ps5vk_present(&p, frameStep) : -1;
-    auto elapsed = monotonic_ms() - p.start;
-    record(base.log, "presentation verified=%u samples=%u replacements=%u elapsed_ms=%llu rc=%d",
-           p.verified, p.verified * 3, p.replaced, (unsigned long long)elapsed, rc);
+    unsigned passes = 1;
+#ifdef GRAPHICS_STRESS
+    passes = GraphicsRun::passes;
+    record(base.log, "graphics passes=%u width=%u height=%u clock=ns", passes, p.w, p.h);
+#endif
+    int rc = result == VK_SUCCESS ? 0 : -1;
+    for (unsigned pass = 0; !rc && pass < passes; ++pass)
+    {
+#ifdef GRAPHICS_STRESS
+        p.graphics.pass = pass;
+#endif
+        p.start = monotonic_ms();
+        rc = p.start ? ps5vk_present(&p, frameStep) : -1;
+        const auto elapsed = monotonic_ms() - p.start;
+        record(base.log, "presentation verified=%u samples=%u replacements=%u elapsed_ms=%llu rc=%d",
+               p.verified, p.verified * 3, p.replaced, (unsigned long long)elapsed, rc);
+        if (!rc && (elapsed > Presentation::deadline || p.verified != (pass + 1) * 600 ||
+                    p.replaced != pass + 1))
+            rc = -1;
+#ifndef HOST_PRESENT
+        if (!rc && elapsed < 8000)
+            rc = -1;
+#endif
+    }
     if (rc == 2 || p.keep || (p.chain && p.DeviceWaitIdle(base.device) != VK_SUCCESS))
         return 2;
     p.releaseChain();
     if (p.surface)
         p.DestroySurfaceKHR(instance, p.surface, nullptr);
     record(base.log, "presentation cleanup complete");
-#ifndef HOST_PRESENT
-    if (elapsed < 8000)
-        return -1;
-#endif
-    return rc == 0 && p.verified == 600 && p.replaced == 1 && elapsed <= 30000 ? 0 : -1;
+    return rc;
 }
