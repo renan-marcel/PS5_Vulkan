@@ -59,7 +59,7 @@ step 'Verify generated runtime is unchanged'
 (cd runtime && sha256sum -c libc.prx.sha256)
 
 step 'Build compressed release image'
-make ffpfsc
+make ffpfsc APP_STATIC_ARCHIVES=.deps/native/ps5-payload-sdk/target/lib/libps5platform.a
 
 step 'Archive directory-style application'
 (cd dist && python3 -m zipfile -c "$title_id.zip" "$title_id")
