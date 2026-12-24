@@ -920,19 +920,171 @@ unsafe extern "system" fn features(
     _: vk::PhysicalDevice,
     out: *mut vk::PhysicalDeviceFeatures2<'_>,
 ) {
-    unsafe { (*out).features.sampler_anisotropy = vk::TRUE };
+    unsafe {
+        (*out).features.sampler_anisotropy = vk::TRUE;
+        (*out).features.fill_mode_non_solid = vk::TRUE;
+        let mut next = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
+        while let Some(item) = next.as_mut() {
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES {
+                let features = next.cast::<vk::PhysicalDeviceVulkan13Features<'_>>();
+                (*features).dynamic_rendering = vk::TRUE;
+            }
+            next = item.p_next;
+        }
+    }
 }
 
 unsafe extern "system" fn format_properties(
     _: vk::PhysicalDevice,
-    format: vk::Format,
+    _: vk::Format,
     out: *mut vk::FormatProperties,
 ) {
-    let mut properties = vk::FormatProperties::default();
-    if format == vk::Format::R8G8B8A8_UNORM {
-        properties.optimal_tiling_features = vk::FormatFeatureFlags::SAMPLED_IMAGE;
-    }
+    let properties = vk::FormatProperties {
+        optimal_tiling_features: vk::FormatFeatureFlags::from_raw(u32::MAX),
+        ..Default::default()
+    };
     unsafe { *out = properties };
+}
+
+unsafe extern "system" fn cmd_begin_rendering(
+    _: vk::CommandBuffer,
+    info: *const vk::RenderingInfo<'_>,
+) {
+    with(|s| {
+        let info = unsafe { &*info };
+        let views = (0..info.color_attachment_count as usize)
+            .map(|i| unsafe { &*info.p_color_attachments.add(i) })
+            .chain(unsafe { info.p_depth_attachment.as_ref() })
+            .map(|a| a.image_view.as_raw());
+        for view in views.collect::<Vec<_>>() {
+            s.check("rendering", view, "ImageView");
+            s.used.push(view);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_end_rendering(_: vk::CommandBuffer) {}
+
+unsafe extern "system" fn cmd_set_viewport(
+    _: vk::CommandBuffer,
+    _: u32,
+    _: u32,
+    _: *const vk::Viewport,
+) {
+}
+
+unsafe extern "system" fn cmd_set_scissor(
+    _: vk::CommandBuffer,
+    _: u32,
+    _: u32,
+    _: *const vk::Rect2D,
+) {
+}
+
+unsafe extern "system" fn cmd_bind_vertex_buffers(
+    _: vk::CommandBuffer,
+    _: u32,
+    count: u32,
+    buffers: *const vk::Buffer,
+    _: *const vk::DeviceSize,
+) {
+    with(|s| {
+        for i in 0..count as usize {
+            let buffer = unsafe { *buffers.add(i) }.as_raw();
+            s.check("vertices", buffer, "Buffer");
+            s.used.push(buffer);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_bind_index_buffer(
+    _: vk::CommandBuffer,
+    buffer: vk::Buffer,
+    _: vk::DeviceSize,
+    _: vk::IndexType,
+) {
+    with(|s| {
+        s.check("indices", buffer.as_raw(), "Buffer");
+        s.used.push(buffer.as_raw());
+    });
+}
+
+unsafe extern "system" fn cmd_bind_descriptor_sets(
+    _: vk::CommandBuffer,
+    _: vk::PipelineBindPoint,
+    layout: vk::PipelineLayout,
+    _: u32,
+    count: u32,
+    sets: *const vk::DescriptorSet,
+    _: u32,
+    _: *const u32,
+) {
+    with(|s| {
+        s.check("sets", layout.as_raw(), "PipelineLayout");
+        for i in 0..count as usize {
+            let pool = unsafe { *sets.add(i) }.as_raw() - 1;
+            s.check("sets", pool, "DescriptorPool");
+            s.used.push(pool);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_draw_indexed(
+    _: vk::CommandBuffer,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: i32,
+    _: u32,
+) {
+}
+
+unsafe extern "system" fn cmd_copy_buffer(
+    _: vk::CommandBuffer,
+    from: vk::Buffer,
+    to: vk::Buffer,
+    _: u32,
+    _: *const vk::BufferCopy,
+) {
+    with(|s| {
+        for buffer in [from.as_raw(), to.as_raw()] {
+            s.check("copy", buffer, "Buffer");
+            s.used.push(buffer);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_copy_buffer_to_image(
+    _: vk::CommandBuffer,
+    buffer: vk::Buffer,
+    image: vk::Image,
+    _: vk::ImageLayout,
+    _: u32,
+    _: *const vk::BufferImageCopy,
+) {
+    with(|s| {
+        s.check("copy", buffer.as_raw(), "Buffer");
+        s.check("copy", image.as_raw(), "Image");
+        s.used.extend([buffer.as_raw(), image.as_raw()]);
+    });
+}
+
+unsafe extern "system" fn cmd_blit_image(
+    _: vk::CommandBuffer,
+    from: vk::Image,
+    _: vk::ImageLayout,
+    to: vk::Image,
+    _: vk::ImageLayout,
+    _: u32,
+    _: *const vk::ImageBlit,
+    _: vk::Filter,
+) {
+    with(|s| {
+        for image in [from.as_raw(), to.as_raw()] {
+            s.check("blit", image, "Image");
+            s.used.push(image);
+        }
+    });
 }
 
 unsafe extern "system" fn allocate_memory(
@@ -1390,6 +1542,17 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCmdDraw" PFN_vkCmdDraw cmd_draw;
         b"vkCmdClearAttachments" PFN_vkCmdClearAttachments cmd_clear_attachments;
         b"vkCmdPipelineBarrier" PFN_vkCmdPipelineBarrier cmd_pipeline_barrier;
+        b"vkCmdBeginRendering" PFN_vkCmdBeginRendering cmd_begin_rendering;
+        b"vkCmdEndRendering" PFN_vkCmdEndRendering cmd_end_rendering;
+        b"vkCmdSetViewport" PFN_vkCmdSetViewport cmd_set_viewport;
+        b"vkCmdSetScissor" PFN_vkCmdSetScissor cmd_set_scissor;
+        b"vkCmdBindVertexBuffers" PFN_vkCmdBindVertexBuffers cmd_bind_vertex_buffers;
+        b"vkCmdBindIndexBuffer" PFN_vkCmdBindIndexBuffer cmd_bind_index_buffer;
+        b"vkCmdBindDescriptorSets" PFN_vkCmdBindDescriptorSets cmd_bind_descriptor_sets;
+        b"vkCmdDrawIndexed" PFN_vkCmdDrawIndexed cmd_draw_indexed;
+        b"vkCmdCopyBuffer" PFN_vkCmdCopyBuffer cmd_copy_buffer;
+        b"vkCmdCopyBufferToImage" PFN_vkCmdCopyBufferToImage cmd_copy_buffer_to_image;
+        b"vkCmdBlitImage" PFN_vkCmdBlitImage cmd_blit_image;
         b"vkCmdCopyImageToBuffer" PFN_vkCmdCopyImageToBuffer cmd_copy_image_to_buffer;
     }
 }
