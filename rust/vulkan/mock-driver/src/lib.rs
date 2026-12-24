@@ -1100,6 +1100,9 @@ unsafe extern "system" fn features(
     _: vk::PhysicalDevice,
     out: *mut vk::PhysicalDeviceFeatures2<'_>,
 ) {
+    // A driver leaves the features of extensions that it lacks as they are.
+    let without = with(|s| s.plan.without);
+    let has = |name| without != Some(name);
     unsafe {
         (*out).features.sampler_anisotropy = vk::TRUE;
         (*out).features.fill_mode_non_solid = vk::TRUE;
@@ -1120,16 +1123,21 @@ unsafe extern "system" fn features(
                 (*features).shader_sampled_image_array_non_uniform_indexing = vk::TRUE;
             }
             if item.s_type == vk::StructureType::PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
+                && has(ash::khr::acceleration_structure::NAME)
             {
                 let features =
                     next.cast::<vk::PhysicalDeviceAccelerationStructureFeaturesKHR<'_>>();
                 (*features).acceleration_structure = vk::TRUE;
             }
-            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR {
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR
+                && has(ash::khr::ray_query::NAME)
+            {
                 let features = next.cast::<vk::PhysicalDeviceRayQueryFeaturesKHR<'_>>();
                 (*features).ray_query = vk::TRUE;
             }
-            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT {
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
+                && has(ash::ext::mesh_shader::NAME)
+            {
                 let features = next.cast::<vk::PhysicalDeviceMeshShaderFeaturesEXT<'_>>();
                 (*features).mesh_shader = vk::TRUE;
                 (*features).task_shader = vk::TRUE;
