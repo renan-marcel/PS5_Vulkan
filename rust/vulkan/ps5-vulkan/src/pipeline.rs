@@ -227,6 +227,28 @@ impl Drop for PipelineInner {
 /// Compiled shaders and fixed drawing state.
 pub struct Pipeline(pub(crate) Rc<PipelineInner>);
 
+/// One shader of a [`Pipeline`].
+#[derive(Clone, Copy)]
+pub struct Stage<'a> {
+    /// Where it runs.
+    pub stage: vk::ShaderStageFlags,
+    /// SPIR-V words.
+    pub code: &'a [u32],
+    /// Values of the specialization constants 0, 1 and so on.
+    pub constants: &'a [u32],
+}
+
+impl<'a> Stage<'a> {
+    /// A shader with the constants that it was compiled with.
+    pub fn new(stage: vk::ShaderStageFlags, code: &'a [u32]) -> Self {
+        Self {
+            stage,
+            code,
+            constants: &[],
+        }
+    }
+}
+
 impl Pipeline {
     /// Compile a pipeline for `pass`.
     ///
@@ -245,8 +267,8 @@ impl Pipeline {
         };
         let layout = PipelineLayout::new(device, &[], ranges)?;
         let shaders = [
-            (vk::ShaderStageFlags::VERTEX, info.vertex),
-            (vk::ShaderStageFlags::FRAGMENT, info.fragment),
+            Stage::new(vk::ShaderStageFlags::VERTEX, info.vertex),
+            Stage::new(vk::ShaderStageFlags::FRAGMENT, info.fragment),
         ];
         let input = vk::PipelineVertexInputStateCreateInfo::default();
         let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
@@ -293,25 +315,46 @@ impl Pipeline {
     ///
     /// # Safety
     /// The shaders must be valid SPIR-V for this device with an entry point
-    /// named `main`, must match each other and `layout`, and `info` must be
-    /// valid with them.
+    /// named `main`, must match each other, `layout` and their constants, and
+    /// `info` must be valid with them.
     pub unsafe fn graphics(
         layout: &PipelineLayout,
-        shaders: &[(vk::ShaderStageFlags, &[u32])],
+        shaders: &[Stage<'_>],
         info: vk::GraphicsPipelineCreateInfo<'_>,
     ) -> Result<Self> {
         let device = &layout.0.device;
         let api = &device.raw;
         let mut modules = Vec::with_capacity(shaders.len());
-        for (_, code) in shaders {
-            modules.push(unsafe { Shader::new(device, code) }?);
+        let mut entries = Vec::with_capacity(shaders.len());
+        for shader in shaders {
+            modules.push(unsafe { Shader::new(device, shader.code) }?);
+            let ids = 0..shader.constants.len() as u32;
+            let entry = |id| vk::SpecializationMapEntry {
+                constant_id: id,
+                offset: id * 4,
+                size: 4,
+            };
+            entries.push(ids.map(entry).collect::<Vec<_>>());
         }
-        let stages: Vec<_> = (shaders.iter().zip(&modules))
-            .map(|((stage, _), module)| {
+        let constants: Vec<_> = (shaders.iter().zip(&entries))
+            .map(|(shader, entries)| {
+                let words = shader.constants;
+                // Any word is four valid bytes.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words))
+                };
+                vk::SpecializationInfo::default()
+                    .map_entries(entries)
+                    .data(bytes)
+            })
+            .collect();
+        let stages: Vec<_> = (shaders.iter().zip(&modules).zip(&constants))
+            .map(|((shader, module), constants)| {
                 vk::PipelineShaderStageCreateInfo::default()
-                    .stage(*stage)
+                    .stage(shader.stage)
                     .module(module.raw)
                     .name(c"main")
+                    .specialization_info(constants)
             })
             .collect();
         let create = info.stages(&stages).layout(layout.0.raw);

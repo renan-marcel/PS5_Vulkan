@@ -162,7 +162,7 @@ impl Buffer {
     }
 }
 
-/// What an [`Image`] is made of. It has one layer and one sample.
+/// What an [`Image`] is made of. It has one sample.
 #[derive(Clone, Copy)]
 pub struct ImageInfo {
     /// Pixel format.
@@ -182,6 +182,7 @@ struct ImageInner {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     info: ImageInfo,
+    layers: u32,
     device: Rc<DeviceInner>,
 }
 
@@ -199,12 +200,24 @@ impl Drop for ImageInner {
     }
 }
 
-/// A 2D image with its own memory and a view of all of it.
+/// A 2D image or a cube, with its own memory and a view of all of it.
 pub struct Image(Rc<ImageInner>);
 
 impl Image {
-    /// Create an image. Its contents and layout are undefined.
+    /// Create a 2D image. Its contents and layout are undefined.
     pub fn new(device: &Device, info: &ImageInfo) -> Result<Self> {
+        Self::create(device, info, 1)
+    }
+
+    /// Create a cube of six square layers, in the order +X, -X, +Y, -Y, +Z, -Z.
+    pub fn cube(device: &Device, info: &ImageInfo) -> Result<Self> {
+        if info.extent.width != info.extent.height {
+            return Err(Error::Unsupported("cube size"));
+        }
+        Self::create(device, info, 6)
+    }
+
+    fn create(device: &Device, info: &ImageInfo, layers: u32) -> Result<Self> {
         let vk::Extent2D { width, height } = info.extent;
         if width == 0 || height == 0 || info.levels == 0 {
             return Err(Error::Unsupported("empty image"));
@@ -213,12 +226,20 @@ impl Image {
             return Err(Error::Unsupported("image levels"));
         }
         let api = &device.0.raw;
+        let (flags, kind) = match layers {
+            6 => (
+                vk::ImageCreateFlags::CUBE_COMPATIBLE,
+                vk::ImageViewType::CUBE,
+            ),
+            _ => (vk::ImageCreateFlags::empty(), vk::ImageViewType::TYPE_2D),
+        };
         let create = vk::ImageCreateInfo::default()
+            .flags(flags)
             .image_type(vk::ImageType::TYPE_2D)
             .format(info.format)
             .extent(info.extent.into())
             .mip_levels(info.levels)
-            .array_layers(1)
+            .array_layers(layers)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(info.usage);
@@ -229,6 +250,7 @@ impl Image {
             memory: vk::DeviceMemory::null(),
             view: vk::ImageView::null(),
             info: *info,
+            layers,
             device: device.0.clone(),
         };
         let needs = unsafe { api.get_image_memory_requirements(raw) };
@@ -236,9 +258,9 @@ impl Image {
         unsafe { api.bind_image_memory(raw, inner.memory, 0) }.named("vkBindImageMemory")?;
         let view = vk::ImageViewCreateInfo::default()
             .image(raw)
-            .view_type(vk::ImageViewType::TYPE_2D)
+            .view_type(kind)
             .format(info.format)
-            .subresource_range(range(info));
+            .subresource_range(range(info, layers));
         inner.view = unsafe { api.create_image_view(&view, None) }.named("vkCreateImageView")?;
         Ok(Self(Rc::new(inner)))
     }
@@ -260,17 +282,17 @@ impl Image {
 
     /// All of the image, for barriers.
     pub fn range(&self) -> vk::ImageSubresourceRange {
-        range(&self.0.info)
+        range(&self.0.info, self.0.layers)
     }
 }
 
-fn range(info: &ImageInfo) -> vk::ImageSubresourceRange {
+fn range(info: &ImageInfo, layers: u32) -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange {
         aspect_mask: info.aspect,
         base_mip_level: 0,
         level_count: info.levels,
         base_array_layer: 0,
-        layer_count: 1,
+        layer_count: layers,
     }
 }
 

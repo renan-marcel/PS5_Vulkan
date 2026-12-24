@@ -30,7 +30,7 @@ pub use error::{Error, Result};
 pub use frame::{Acquired, Failed, Frame, ImageUse, Pending, Recorded, Recording};
 pub use instance::{DisplayMode, Instance, Output, PhysicalDevice};
 pub use pipeline::{
-    Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Timestamps,
+    Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage, Timestamps,
 };
 pub use resource::{
     Binding, Buffer, DescriptorLayout, DescriptorSet, Held, Image, ImageInfo, Object,

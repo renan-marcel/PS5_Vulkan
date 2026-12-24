@@ -4,7 +4,7 @@
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     Binding, Buffer, DescriptorLayout, DescriptorSet, Device, Error, Image, ImageInfo, Instance,
-    Output, Pipeline, PipelineLayout, Place, Sampler, Slot, vk,
+    Output, Pipeline, PipelineLayout, Place, Sampler, Slot, Stage, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -51,8 +51,11 @@ fn scene(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
     let set = DescriptorSet::new(&layout, &set)?;
     let layout = PipelineLayout::new(device, &[&layout], &[])?;
     let shaders = [
-        (vk::ShaderStageFlags::VERTEX, &[1][..]),
-        (vk::ShaderStageFlags::FRAGMENT, &[2][..]),
+        Stage::new(vk::ShaderStageFlags::VERTEX, &[1]),
+        Stage {
+            constants: &[7, 8],
+            ..Stage::new(vk::ShaderStageFlags::FRAGMENT, &[2])
+        },
     ];
     let info = vk::GraphicsPipelineCreateInfo::default();
     let pipeline = unsafe { Pipeline::graphics(&layout, &shaders, info) }?;
@@ -157,6 +160,11 @@ fn invalid_arguments_are_refused() {
     assert_eq!(Image::new(&device, &info).err(), refused("image levels"));
     info.levels = 0;
     assert_eq!(Image::new(&device, &info).err(), refused("empty image"));
+    info.levels = 1;
+    assert_eq!(Image::cube(&device, &info).err(), refused("cube size"));
+    info.extent.height = info.extent.width;
+    let cube = Image::cube(&device, &info).unwrap();
+    assert_eq!(cube.range().layer_count, 6);
     let twice = [SLOTS[0], SLOTS[0]];
     for slots in [&[][..], &twice] {
         let result = DescriptorLayout::new(&device, slots);
@@ -180,6 +188,8 @@ fn invalid_arguments_are_refused() {
         Device::with_features(&gpu, &[absent], &mut none).err(),
         Some(Error::MissingExtension(absent))
     );
-    drop((host, local, layout, foreign, other, device, gpu, instance));
+    drop((
+        cube, host, local, layout, foreign, other, device, gpu, instance,
+    ));
     clean();
 }

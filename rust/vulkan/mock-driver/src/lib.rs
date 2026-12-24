@@ -821,8 +821,12 @@ unsafe extern "system" fn create_graphics_pipelines(
         attempt!(s, "vkCreateGraphicsPipelines");
         let info = unsafe { &*info };
         for i in 0..info.stage_count as usize {
-            let module = unsafe { &*info.p_stages.add(i) }.module;
-            s.check("pipeline", module.as_raw(), "ShaderModule");
+            let stage = unsafe { &*info.p_stages.add(i) };
+            s.check("pipeline", stage.module.as_raw(), "ShaderModule");
+            let constants = unsafe { stage.p_specialization_info.as_ref() };
+            if constants.is_some_and(|c| c.data_size != c.map_entry_count as usize * 4) {
+                s.problem("constants do not fill their data".into());
+            }
         }
         if info.render_pass != vk::RenderPass::null() {
             s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
