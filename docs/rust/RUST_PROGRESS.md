@@ -478,6 +478,13 @@ validação de sincronização. Os testes com o driver simulado falham cada cham
 de uma execução curta, uma por vez. O `make lint` local com clang-format 19
 continua acusando só `src/diagnostics.cpp`.
 
+A revisão seguinte, `dc8b58f8d2897eb453f132431b80afd86aa7ea7e`, passou a recusar
+argumentos inválidos nas funções seguras da camada. Ela repetiu os quatro
+títulos e as verificações de host. A camada de validação, agora com a de
+sincronização nas duas cenas, não emitiu mensagens. No PS5, em µs, a rodada
+combinada deu GPU 12409,6 e gravação 150,5 no ps5vk, e GPU 3047,8 e gravação
+92,0 no RADV, dentro da faixa da tabela. O C++ não foi repetido.
+
 RADV release e PPSA99043 ficaram fora desta validação. Uma captura da TV mostrou
 a cena e o contador no ps5vk, parcialmente cobertos pelo navegador do console.
 
@@ -489,3 +496,12 @@ a cena e o contador no ps5vk, parcialmente cobertos pelo navegador do console.
 | PPSA99044 | carga, Rust 2 | o mesmo | `b7cb4b1a7b7bd8c0d89ba507fd7d6a14348a44fcd59ff35ffe12ec15d5b12db0` |
 | PPSA99042 | carga, Rust 1 | `6c8decb87618eac0f1d8f2bf034fae2ed4a85224f0af7440970e8d56e55a1d7d` | `c97d0ac3888f4280e577d19c68182fee6af114c35b92612a10d0d52f105191dd` |
 | PPSA99042 | carga, Rust 2 | o mesmo | `e8b290f27deeb4e2f3970ade1b5a50e4643ab3bb3c92ec5d03f198d4750d31d0` |
+
+Da revisão `dc8b58f`:
+
+| Título | Modo | SHA-256 do executável | SHA-256 do log |
+| --- | --- | --- | --- |
+| PPSA99044 | comum | `d627e5dfda028c92657e2481f73e14a71741c931eae3c13e39b6ecf7779cb058` | `35266c2a8f54df229b7cd45718fc6c8b0a2c094986b7aece6458be1a0dffa3fd` |
+| PPSA99042 | comum | `d713a7b019642d2ddd05e2878e1ca9cc380e97cafa1538cbaf3cf720c57a8fed` | `c48c00f0d61fdf21182c8505920b97674d3a7e4941225ca4514b017c651b1e70` |
+| PPSA99044 | carga | `0091f08aef93b79a0bdd19297595cda37661dbd756bc88d1dc1acacacd6e85cb` | `a52ef322b6a9e18bd1817611b6d0bba4a24f3891280f5ad0819db45efca74f30` |
+| PPSA99042 | carga | `87c2e51a85d12da651b06beaf0a8c9150b4c5e4be350d52e58063686a686b4c1` | `89f71dcdeece4a0c9b1db323c0463f0140c7456aa714b80972bec08b40ddb8f9` |
