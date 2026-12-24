@@ -4,7 +4,7 @@
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     AccelerationStructure, Binding, Buffer, DescriptorLayout, DescriptorSet, Device, Error, Image,
-    ImageInfo, Instance, Output, Pipeline, PipelineLayout, Place, Sampler, Slot, Stage, vk,
+    ImageInfo, Instance, Output, Pipeline, PipelineLayout, Place, Role, Sampler, Slot, Stage, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -149,6 +149,36 @@ fn compute(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
     Ok((set, pipeline))
 }
 
+/// An image that compute shaders write, then others read as a texture.
+const CANVAS: ImageInfo = ImageInfo {
+    levels: 1,
+    usage: vk::ImageUsageFlags::from_raw(
+        vk::ImageUsageFlags::STORAGE.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw(),
+    ),
+    ..TEXTURE
+};
+
+fn storage_layout(device: &Device) -> Result<DescriptorLayout, Error> {
+    let kind = vk::DescriptorType::STORAGE_IMAGE;
+    DescriptorLayout::new(device, &[Slot::new(0, kind, vk::ShaderStageFlags::COMPUTE)])
+}
+
+fn painting(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
+    let image = Image::new(device, &CANVAS)?;
+    let layout = storage_layout(device)?;
+    let set = DescriptorSet::new(&layout, &[Binding::StorageImage(&image)])?;
+    let layout = PipelineLayout::new(device, &[&layout], &[])?;
+    let shader = Stage::new(vk::ShaderStageFlags::COMPUTE, &[1]);
+    let pipeline = unsafe { Pipeline::compute(&layout, &shader) }?;
+    unsafe {
+        device.run(0, |api, commands| {
+            image.change(api, commands, Role::NEW, Role::COMPUTE_STORAGE);
+            image.change(api, commands, Role::COMPUTE_STORAGE, Role::FRAGMENT_TEXTURE);
+        })
+    }?;
+    Ok((set, pipeline))
+}
+
 fn clean() {
     let r = report();
     assert!(r.live.is_empty(), "{:?}", r.live);
@@ -179,6 +209,7 @@ fn sets_and_pipelines_keep_what_they_use() {
 fn every_failure_releases_everything() {
     fail_each(device, scene);
     fail_each(tracing_device, compute);
+    fail_each(device, painting);
 }
 
 fn fail_each(
@@ -194,7 +225,7 @@ fn fail_each(
     };
     assert_eq!(run(Plan::default()), Ok((false, Ok(()))));
     let calls = report().calls;
-    assert!(calls.len() > 25);
+    assert!(calls.len() > 20);
     for (i, name) in calls.iter().enumerate() {
         let result = run(Plan {
             fail: Some((i, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
@@ -214,6 +245,57 @@ fn fail_each(
         }
         clean();
     }
+}
+
+#[test]
+fn storage_images_are_checked() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    // The set alone keeps the image and its view.
+    let kept = painting(&device).unwrap();
+    for kind in ["Image", "ImageView"] {
+        assert!(report().live.contains(&kind), "{kind} was released");
+    }
+    let refused = |what| Some(Error::Unsupported(what));
+    let srgb = ImageInfo {
+        format: vk::Format::R8G8B8A8_SRGB,
+        ..CANVAS
+    };
+    let before = report().calls.len();
+    let result = Image::new(&device, &srgb).err();
+    assert_eq!(result, refused("storage image format"));
+    let several = ImageInfo {
+        samples: vk::SampleCountFlags::TYPE_4,
+        ..CANVAS
+    };
+    let result = Image::new(&device, &several).err();
+    assert_eq!(result, refused("storage image samples"));
+    // Neither reached the driver.
+    assert_eq!(report().calls.len(), before);
+    // The same format works without storage.
+    let usage = vk::ImageUsageFlags::SAMPLED;
+    drop(Image::new(&device, &ImageInfo { usage, ..srgb }).unwrap());
+
+    let layout = storage_layout(&device).unwrap();
+    let texture = Image::new(&device, &TEXTURE).unwrap();
+    let result = DescriptorSet::new(&layout, &[Binding::StorageImage(&texture)]).err();
+    assert_eq!(result, refused("image usage"));
+    let deep = ImageInfo {
+        levels: 2,
+        ..CANVAS
+    };
+    let deep = Image::new(&device, &deep).unwrap();
+    let result = DescriptorSet::new(&layout, &[Binding::StorageImage(&deep)]).err();
+    assert_eq!(result, refused("storage image levels"));
+    let result = DescriptorSet::new(&layout, &[Binding::Image(&deep)]).err();
+    assert_eq!(result, refused("descriptor kinds"));
+    let other = Device::new(&instance.physical_device().unwrap()).unwrap();
+    let foreign = Image::new(&other, &CANVAS).unwrap();
+    let result = DescriptorSet::new(&layout, &[Binding::StorageImage(&foreign)]).err();
+    assert_eq!(result, refused("objects of different devices"));
+    drop((
+        kept, layout, texture, deep, foreign, other, device, instance,
+    ));
+    clean();
 }
 
 #[test]
@@ -255,6 +337,18 @@ fn invalid_arguments_are_refused() {
         ] {
             assert_eq!(result.err(), refused("buffer write"));
         }
+        let mut read = [9; 4];
+        assert_eq!(host.write(4, &[1, 2, 3, 4]), Ok(()));
+        assert_eq!(host.read(4, &mut read), Ok(()));
+        assert_eq!(read, [1, 2, 3, 4]);
+        for result in [
+            host.read(5, &mut read),
+            host.read(usize::MAX, &mut read),
+            local.read(0, &mut read),
+        ] {
+            assert_eq!(result.err(), refused("buffer read"));
+        }
+        assert_eq!(read, [1, 2, 3, 4]);
     }
     let mut info = TEXTURE;
     info.levels = 5;
