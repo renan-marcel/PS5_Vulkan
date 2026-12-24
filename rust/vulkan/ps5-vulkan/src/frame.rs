@@ -405,13 +405,13 @@ impl Recording {
     /// Select a pipeline and set all of its push constants.
     ///
     /// # Safety
-    /// Inside a render pass compatible with the pipeline. `constants` must
-    /// have exactly the size given when the pipeline was created.
+    /// A graphics pipeline needs a compatible render pass around it, and a
+    /// compute pipeline is dispatched outside of one. `constants` must have
+    /// exactly the size given when the pipeline was created.
     pub unsafe fn bind_pipeline(&mut self, pipeline: &Pipeline, constants: &[u32]) {
         self.0.keep.push(pipeline.0.clone());
         let (api, commands) = self.api();
-        let point = vk::PipelineBindPoint::GRAPHICS;
-        unsafe { api.cmd_bind_pipeline(commands, point, pipeline.0.raw) };
+        unsafe { api.cmd_bind_pipeline(commands, pipeline.0.point, pipeline.0.raw) };
         if !constants.is_empty() {
             // Words without padding are plain bytes.
             let bytes = unsafe {

@@ -3,8 +3,8 @@
 //! Buffers, images and descriptors, against the simulated driver.
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
-    Binding, Buffer, DescriptorLayout, DescriptorSet, Device, Error, Image, ImageInfo, Instance,
-    Output, Pipeline, PipelineLayout, Place, Sampler, Slot, Stage, vk,
+    AccelerationStructure, Binding, Buffer, DescriptorLayout, DescriptorSet, Device, Error, Image,
+    ImageInfo, Instance, Output, Pipeline, PipelineLayout, Place, Sampler, Slot, Stage, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -14,21 +14,22 @@ const TEXTURE: ImageInfo = ImageInfo {
         height: 4,
     },
     levels: 4,
+    samples: vk::SampleCountFlags::TYPE_1,
     usage: vk::ImageUsageFlags::SAMPLED,
     aspect: vk::ImageAspectFlags::COLOR,
 };
 
 const SLOTS: [Slot; 2] = [
-    Slot {
-        binding: 0,
-        kind: vk::DescriptorType::UNIFORM_BUFFER,
-        stages: vk::ShaderStageFlags::VERTEX,
-    },
-    Slot {
-        binding: 1,
-        kind: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-        stages: vk::ShaderStageFlags::FRAGMENT,
-    },
+    Slot::new(
+        0,
+        vk::DescriptorType::UNIFORM_BUFFER,
+        vk::ShaderStageFlags::VERTEX,
+    ),
+    Slot::new(
+        1,
+        vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+        vk::ShaderStageFlags::FRAGMENT,
+    ),
 ];
 
 fn device(plan: Plan) -> Result<(Instance, Device), Error> {
@@ -63,6 +64,62 @@ fn scene(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
     Ok((set, pipeline))
 }
 
+/// A device that traces rays.
+fn tracing_device(plan: Plan) -> Result<(Instance, Device), Error> {
+    reset(plan);
+    let instance = unsafe { Instance::new(lookup, c"test", Output::Headless) }?;
+    let mut features = vk::PhysicalDeviceFeatures2::default();
+    let names = [
+        ps5_vulkan::ash::khr::deferred_host_operations::NAME,
+        ps5_vulkan::ash::khr::acceleration_structure::NAME,
+    ];
+    let gpu = instance.physical_device()?;
+    let device = Device::with_features(&gpu, &names, &mut features)?;
+    Ok((instance, device))
+}
+
+/// A compute pipeline that reads one resource of every other kind.
+fn compute(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
+    let triangles = vk::AccelerationStructureGeometryKHR::default();
+    let bottom = unsafe { AccelerationStructure::build(device, 0, triangles, 1, &[]) }?;
+    assert!(bottom.address()? != 0 && bottom.size() > 0);
+    let instances = triangles.geometry_type(vk::GeometryTypeKHR::INSTANCES);
+    let top = unsafe { AccelerationStructure::build(device, 0, instances, 1, &[&bottom]) }?;
+    let storage = Buffer::with(device, &[1; 64], vk::BufferUsageFlags::STORAGE_BUFFER)?;
+    let image = Image::array(device, &TEXTURE, 3)?;
+    let sampler = unsafe { Sampler::new(device, &vk::SamplerCreateInfo::default()) }?;
+    let stage = vk::ShaderStageFlags::COMPUTE;
+    let several = |binding, kind| Slot {
+        count: 2,
+        ..Slot::new(binding, kind, stage)
+    };
+    let layout = DescriptorLayout::new(
+        device,
+        &[
+            Slot::new(0, vk::DescriptorType::STORAGE_BUFFER, stage),
+            Slot::new(1, vk::DescriptorType::SAMPLED_IMAGE, stage),
+            several(2, vk::DescriptorType::SAMPLER),
+            several(3, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            Slot::new(4, vk::DescriptorType::ACCELERATION_STRUCTURE_KHR, stage),
+        ],
+    )?;
+    let set = [
+        Binding::Storage(&storage),
+        Binding::Image(&image),
+        Binding::Samplers(&[&sampler, &sampler]),
+        Binding::Textures(&[(&image, &sampler), (&image, &sampler)]),
+        Binding::Scene(&top),
+    ];
+    let set = DescriptorSet::new(&layout, &set)?;
+    let layout = PipelineLayout::new(device, &[&layout], &[])?;
+    let shader = Stage {
+        constants: &[7],
+        ..Stage::new(stage, &[1])
+    };
+    let pipeline = unsafe { Pipeline::compute(&layout, &shader) }?;
+    Ok((set, pipeline))
+}
+
 fn clean() {
     let r = report();
     assert!(r.live.is_empty(), "{:?}", r.live);
@@ -71,7 +128,14 @@ fn clean() {
 
 #[test]
 fn sets_and_pipelines_keep_what_they_use() {
-    let (instance, device) = device(Plan::default()).unwrap();
+    let (tracer, tracing) = tracing_device(Plan::default()).unwrap();
+    let kept = compute(&tracing).unwrap();
+    let live = report().live;
+    let count = |kind| live.iter().filter(|k| **k == kind).count();
+    assert_eq!(count("AccelerationStructureKHR"), 2);
+    drop((tracer, tracing, kept));
+    clean();
+    let (instance, device) = self::device(Plan::default()).unwrap();
     let (set, pipeline) = scene(&device).unwrap();
     let live = report().live;
     for kind in ["Buffer", "Image", "ImageView", "Sampler", "PipelineLayout"] {
@@ -84,9 +148,17 @@ fn sets_and_pipelines_keep_what_they_use() {
 /// Fail each call in turn. Nothing may leak or be released twice.
 #[test]
 fn every_failure_releases_everything() {
+    fail_each(device, scene);
+    fail_each(tracing_device, compute);
+}
+
+fn fail_each(
+    open: impl Fn(Plan) -> Result<(Instance, Device), Error>,
+    make: impl Fn(&Device) -> Result<(DescriptorSet, Pipeline), Error>,
+) {
     let run = |plan| {
-        let (instance, device) = device(plan)?;
-        let result = scene(&device).map(|_| ());
+        let (instance, device) = open(plan)?;
+        let result = make(&device).map(|_| ());
         drop(device);
         // Waiting for a lost GPU keeps the objects on purpose.
         Ok::<_, Error>((instance.retained(), result))
@@ -165,12 +237,28 @@ fn invalid_arguments_are_refused() {
     info.extent.height = info.extent.width;
     let cube = Image::cube(&device, &info).unwrap();
     assert_eq!(cube.range().layer_count, 6);
+    assert_eq!(
+        Image::array(&device, &info, 0).err(),
+        refused("empty image")
+    );
     let twice = [SLOTS[0], SLOTS[0]];
-    for slots in [&[][..], &twice] {
+    let none = [Slot {
+        count: 0,
+        ..SLOTS[0]
+    }];
+    for slots in [&[][..], &twice, &none] {
         let result = DescriptorLayout::new(&device, slots);
         assert_eq!(result.err(), refused("descriptor slots"));
     }
     let layout = DescriptorLayout::new(&device, &SLOTS[..1]).unwrap();
+    // Only devices for acceleration structures know the address of a buffer.
+    let address = usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+    let result = Buffer::new(&device, 8, address, Place::Host);
+    assert_eq!(result.err(), refused("buffer address"));
+    assert_eq!(host.address(), Err(Error::Unsupported("buffer address")));
+    let geometry = vk::AccelerationStructureGeometryKHR::default();
+    let result = unsafe { AccelerationStructure::build(&device, 0, geometry, 1, &[]) };
+    assert_eq!(result.err(), refused("acceleration structures"));
     for wrong in [&[][..], &[Binding::Storage(&host)]] {
         let result = DescriptorSet::new(&layout, wrong);
         assert_eq!(result.err(), refused("descriptor kinds"));

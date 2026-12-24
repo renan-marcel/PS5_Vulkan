@@ -13,6 +13,8 @@ use core::{ffi::CStr, ops::Deref};
 pub(crate) struct DeviceInner {
     pub raw: ash::Device,
     pub swapchain: khr::swapchain::Device,
+    /// Present if its extension is enabled.
+    pub acceleration: Option<khr::acceleration_structure::Device>,
     pub queue: vk::Queue,
     pub family: u32,
     /// Memory types that are both host visible and coherent.
@@ -110,14 +112,19 @@ impl Device {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
-        let extensions: Vec<_> = names().map(CStr::as_ptr).collect();
+        let enabled: Vec<_> = names().map(CStr::as_ptr).collect();
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
-            .enabled_extension_names(&extensions)
+            .enabled_extension_names(&enabled)
             .push_next(features);
         let raw =
             unsafe { api.create_device(physical.raw, &info, None) }.named("vkCreateDevice")?;
-        for name in required::DEVICE {
+        let acceleration = extensions.contains(&khr::acceleration_structure::NAME);
+        let more = match acceleration {
+            true => required::ACCELERATION,
+            false => &[],
+        };
+        for name in required::DEVICE.iter().chain(more) {
             if unsafe { api.get_device_proc_addr(raw.handle(), name.as_ptr()) }.is_none() {
                 if *name == required::DEVICE[0] {
                     // The device cannot be destroyed, so the instance has to stay.
@@ -132,6 +139,7 @@ impl Device {
         let inner = DeviceInner {
             queue: unsafe { raw.get_device_queue(family, 0) },
             swapchain: khr::swapchain::Device::new(api, &raw),
+            acceleration: acceleration.then(|| khr::acceleration_structure::Device::new(api, &raw)),
             raw,
             family,
             host_types: types(
@@ -151,6 +159,12 @@ impl Device {
     /// Vulkan's own functions, for commands that this crate does not wrap.
     pub fn raw(&self) -> &ash::Device {
         &self.0.raw
+    }
+
+    /// Load the functions of an extension, such as `ash::ext::mesh_shader`.
+    /// They work while the device lives and only if the extension is enabled.
+    pub fn load<T>(&self, functions: impl FnOnce(&ash::Instance, &ash::Device) -> T) -> T {
+        functions(&self.0.instance().raw, &self.0.raw)
     }
 
     /// Index of the queue family in use.

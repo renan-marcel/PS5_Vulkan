@@ -212,6 +212,7 @@ impl Drop for Shader<'_> {
 
 pub(crate) struct PipelineInner {
     pub raw: vk::Pipeline,
+    pub point: vk::PipelineBindPoint,
     pub layout: Rc<LayoutInner>,
     pub push_stages: vk::ShaderStageFlags,
 }
@@ -247,6 +248,29 @@ impl<'a> Stage<'a> {
             constants: &[],
         }
     }
+}
+
+/// Where each constant is in its shader's data.
+fn entries(constants: &[u32]) -> Vec<vk::SpecializationMapEntry> {
+    (0..constants.len() as u32)
+        .map(|id| vk::SpecializationMapEntry {
+            constant_id: id,
+            offset: id * 4,
+            size: 4,
+        })
+        .collect()
+}
+
+fn specialization<'a>(
+    constants: &'a [u32],
+    entries: &'a [vk::SpecializationMapEntry],
+) -> vk::SpecializationInfo<'a> {
+    // Any word is four valid bytes.
+    let bytes =
+        unsafe { core::slice::from_raw_parts(constants.as_ptr().cast(), size_of_val(constants)) };
+    vk::SpecializationInfo::default()
+        .map_entries(entries)
+        .data(bytes)
 }
 
 impl Pipeline {
@@ -325,28 +349,12 @@ impl Pipeline {
         let device = &layout.0.device;
         let api = &device.raw;
         let mut modules = Vec::with_capacity(shaders.len());
-        let mut entries = Vec::with_capacity(shaders.len());
         for shader in shaders {
             modules.push(unsafe { Shader::new(device, shader.code) }?);
-            let ids = 0..shader.constants.len() as u32;
-            let entry = |id| vk::SpecializationMapEntry {
-                constant_id: id,
-                offset: id * 4,
-                size: 4,
-            };
-            entries.push(ids.map(entry).collect::<Vec<_>>());
         }
+        let entries: Vec<_> = shaders.iter().map(|s| entries(s.constants)).collect();
         let constants: Vec<_> = (shaders.iter().zip(&entries))
-            .map(|(shader, entries)| {
-                let words = shader.constants;
-                // Any word is four valid bytes.
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words))
-                };
-                vk::SpecializationInfo::default()
-                    .map_entries(entries)
-                    .data(bytes)
-            })
+            .map(|(shader, entries)| specialization(shader.constants, entries))
             .collect();
         let stages: Vec<_> = (shaders.iter().zip(&modules).zip(&constants))
             .map(|((shader, module), constants)| {
@@ -365,6 +373,39 @@ impl Pipeline {
                 .named("vkCreateGraphicsPipelines")?;
         Ok(Self(Rc::new(PipelineInner {
             raw: list[0],
+            point: vk::PipelineBindPoint::GRAPHICS,
+            layout: layout.0.clone(),
+            push_stages: vk::ShaderStageFlags::empty(),
+        })))
+    }
+
+    /// Compile a compute pipeline.
+    ///
+    /// # Safety
+    /// The shader must be valid SPIR-V for this device with a compute entry
+    /// point named `main`, and must match `layout` and its constants.
+    pub unsafe fn compute(layout: &PipelineLayout, shader: &Stage<'_>) -> Result<Self> {
+        let device = &layout.0.device;
+        let module = unsafe { Shader::new(device, shader.code) }?;
+        let entries = entries(shader.constants);
+        let constants = specialization(shader.constants, &entries);
+        let stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(module.raw)
+            .name(c"main")
+            .specialization_info(&constants);
+        let info = vk::ComputePipelineCreateInfo::default()
+            .stage(stage)
+            .layout(layout.0.raw);
+        // On failure the returned handles are meaningless. Read none of them.
+        let list = unsafe {
+            (device.raw).create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+        }
+        .map_err(|(_, result)| result)
+        .named("vkCreateComputePipelines")?;
+        Ok(Self(Rc::new(PipelineInner {
+            raw: list[0],
+            point: vk::PipelineBindPoint::COMPUTE,
             layout: layout.0.clone(),
             push_stages: vk::ShaderStageFlags::empty(),
         })))
