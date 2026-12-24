@@ -117,6 +117,13 @@ fn compute(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
         ..Stage::new(stage, &[1])
     };
     let pipeline = unsafe { Pipeline::compute(&layout, &shader) }?;
+    let point = vk::PipelineBindPoint::COMPUTE;
+    // Work outside of a frame, which ends before `run` returns.
+    unsafe {
+        device.run(0, |api, commands| {
+            api.cmd_bind_pipeline(commands, point, pipeline.raw());
+        })
+    }?;
     Ok((set, pipeline))
 }
 
