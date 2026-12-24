@@ -8,7 +8,19 @@ use crate::{
 };
 use alloc::{rc::Rc, vec::Vec};
 use ash::{khr, vk};
-use core::{ffi::CStr, ops::Deref};
+use core::{cell::Cell, ffi::CStr, ops::Deref};
+
+/// Vulkan memory that this crate's objects hold. The driver's own memory and
+/// that of swapchain images are not in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// Bytes in use.
+    pub bytes: u64,
+    /// The most bytes in use so far.
+    pub peak: u64,
+    /// Number of allocations in use.
+    pub allocations: u32,
+}
 
 pub(crate) struct DeviceInner {
     pub raw: ash::Device,
@@ -23,10 +35,32 @@ pub(crate) struct DeviceInner {
     pub local_types: u32,
     pub timestamp_bits: u32,
     pub timestamp_period: f32,
+    pub memory: Cell<Memory>,
     pub physical: PhysicalDevice,
 }
 
 impl DeviceInner {
+    /// Count an allocation that succeeded.
+    pub fn took(&self, bytes: u64) {
+        let mut memory = self.memory.get();
+        memory.bytes += bytes;
+        memory.allocations += 1;
+        memory.peak = memory.peak.max(memory.bytes);
+        self.memory.set(memory);
+    }
+
+    /// Free memory that [`took`](Self::took) counted.
+    ///
+    /// # Safety
+    /// Nothing may use the memory anymore.
+    pub unsafe fn free(&self, memory: vk::DeviceMemory, bytes: u64) {
+        unsafe { self.raw.free_memory(memory, None) };
+        let mut now = self.memory.get();
+        now.bytes -= bytes;
+        now.allocations -= 1;
+        self.memory.set(now);
+    }
+
     pub fn instance(&self) -> &Rc<InstanceInner> {
         &self.physical.instance
     }
@@ -148,6 +182,7 @@ impl Device {
             local_types: types(vk::MemoryPropertyFlags::DEVICE_LOCAL),
             timestamp_bits: queue.timestamp_valid_bits,
             timestamp_period: limits.timestamp_period,
+            memory: Cell::default(),
             physical: physical.clone(),
         };
         if inner.queue == vk::Queue::null() {
@@ -165,6 +200,11 @@ impl Device {
     /// They work while the device lives and only if the extension is enabled.
     pub fn load<T>(&self, functions: impl FnOnce(&ash::Instance, &ash::Device) -> T) -> T {
         functions(&self.0.instance().raw, &self.0.raw)
+    }
+
+    /// The memory of the objects that live now.
+    pub fn memory(&self) -> Memory {
+        self.0.memory.get()
     }
 
     /// Index of the queue family in use.

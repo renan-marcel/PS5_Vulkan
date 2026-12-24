@@ -37,6 +37,8 @@ pub struct Plan {
     pub corrupt: Option<usize>,
     /// Refresh rate of the only display mode, in millihertz. Zero means 60 Hz.
     pub refresh: u32,
+    /// The queues cannot measure time.
+    pub timeless: bool,
 }
 
 struct Object {
@@ -75,6 +77,8 @@ struct State {
     targets: BTreeMap<u64, u64>,
     pictures: BTreeMap<u64, Picture>,
     ticks: u64,
+    /// Length of the pool that was reset last, and the queries written since.
+    queries: (u32, u32),
     // Recording. One command buffer at a time is enough.
     recording: bool,
     used: Vec<u64>,
@@ -486,10 +490,11 @@ unsafe extern "system" fn queue_families(
     count: *mut u32,
     out: *mut vk::QueueFamilyProperties,
 ) {
+    let bits = with(|s| if s.plan.timeless { 0 } else { 64 });
     let family = |flags| vk::QueueFamilyProperties {
         queue_flags: flags,
         queue_count: 1,
-        timestamp_valid_bits: 64,
+        timestamp_valid_bits: bits,
         ..Default::default()
     };
     // The first family cannot draw.
@@ -1484,8 +1489,8 @@ unsafe extern "system" fn fence_status(_: vk::Device, fence: vk::Fence) -> vk::R
 unsafe extern "system" fn query_results(
     _: vk::Device,
     _: vk::QueryPool,
-    _: u32,
-    _: u32,
+    first: u32,
+    count: u32,
     _: usize,
     out: *mut c_void,
     _: u64,
@@ -1493,8 +1498,14 @@ unsafe extern "system" fn query_results(
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkGetQueryPoolResults");
-        // 1 ms at 10 ns per tick.
-        unsafe { *out.cast::<[u64; 2]>() = [s.ticks, s.ticks + 100_000] };
+        if first + count > s.queries.1 {
+            return vk::Result::NOT_READY;
+        }
+        // 1 ms between two of them, at 10 ns per tick.
+        for i in 0..count as usize {
+            let ticks = s.ticks + (first as u64 + i as u64) * 100_000;
+            unsafe { *out.cast::<u64>().add(i) = ticks };
+        }
         vk::Result::SUCCESS
     })
 }
@@ -1503,18 +1514,28 @@ unsafe extern "system" fn cmd_reset_query_pool(
     _: vk::CommandBuffer,
     pool: vk::QueryPool,
     _: u32,
-    _: u32,
+    count: u32,
 ) {
-    with(|s| s.used.push(pool.as_raw()));
+    with(|s| {
+        s.used.push(pool.as_raw());
+        s.queries = (count, 0);
+    });
 }
 
 unsafe extern "system" fn cmd_write_timestamp(
     _: vk::CommandBuffer,
     _: vk::PipelineStageFlags,
     pool: vk::QueryPool,
-    _: u32,
+    query: u32,
 ) {
-    with(|s| s.check("timestamp", pool.as_raw(), "QueryPool"));
+    with(|s| {
+        s.check("timestamp", pool.as_raw(), "QueryPool");
+        // Each query once, in order.
+        if query >= s.queries.0 || query != s.queries.1 {
+            s.problem(format!("timestamp {query} after {:?}", s.queries));
+        }
+        s.queries.1 = query + 1;
+    });
 }
 
 unsafe extern "system" fn cmd_begin_render_pass(

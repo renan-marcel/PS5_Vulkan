@@ -420,6 +420,8 @@ impl Pipeline {
 
 pub(crate) struct TimestampsInner {
     pub raw: vk::QueryPool,
+    /// How many times a frame can note.
+    pub points: u32,
     device: Rc<DeviceInner>,
 }
 
@@ -430,22 +432,35 @@ impl Drop for TimestampsInner {
     }
 }
 
-/// GPU time between two points of a frame.
+/// GPU time between points of a frame.
 pub struct Timestamps(pub(crate) Rc<TimestampsInner>);
 
 impl Timestamps {
+    /// The most points of one clock.
+    pub const MOST: u32 = 32;
+
     /// Create the pair of queries. Fails if the queue has no timestamps.
     pub fn new(device: &Device) -> Result<Self> {
+        Self::with(device, 2)
+    }
+
+    /// Create a clock for `points` points, from two to [`MOST`](Self::MOST). Fails if the queue has
+    /// no timestamps.
+    pub fn with(device: &Device, points: u32) -> Result<Self> {
+        if !(2..=Self::MOST).contains(&points) {
+            return Err(Error::Unsupported("clock points"));
+        }
         if device.0.timestamp_bits == 0 || device.0.timestamp_period <= 0.0 {
             return Err(Error::Unsupported("timestamps"));
         }
         let info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(2);
+            .query_count(points);
         let raw =
             unsafe { device.0.raw.create_query_pool(&info, None) }.named("vkCreateQueryPool")?;
         Ok(Self(Rc::new(TimestampsInner {
             raw,
+            points,
             device: device.0.clone(),
         })))
     }
@@ -460,23 +475,46 @@ impl Timestamps {
         f64::from(self.0.device.timestamp_period)
     }
 
-    /// Nanoseconds measured by the last run of `frame`, which must have used
-    /// this clock. Never waits: a missing measurement is an error.
+    /// Nanoseconds between the first and the last point of the last run of
+    /// `frame`, which must have used this clock. Never waits: a missing
+    /// measurement is an error.
     pub fn read(&self, frame: &Frame) -> Result<u64> {
-        if !frame.timed_by(&self.0) {
+        let mut ticks = [0; Self::MOST as usize];
+        let ticks = self.fetch(frame, &mut ticks)?;
+        Ok(self.since(ticks[0], ticks[ticks.len() - 1]))
+    }
+
+    /// Replace `out` with the nanoseconds from the first point of the last run
+    /// of `frame` to each of the others, under the conditions of
+    /// [`read`](Self::read).
+    pub fn read_points(&self, frame: &Frame, out: &mut Vec<u64>) -> Result<()> {
+        out.clear();
+        let mut ticks = [0; Self::MOST as usize];
+        let ticks = self.fetch(frame, &mut ticks)?;
+        out.extend(ticks[1..].iter().map(|&end| self.since(ticks[0], end)));
+        Ok(())
+    }
+
+    fn since(&self, start: u64, end: u64) -> u64 {
+        elapsed(start, end, self.bits(), self.period())
+    }
+
+    fn fetch<'a>(&self, frame: &Frame, room: &'a mut [u64]) -> Result<&'a [u64]> {
+        let points = frame.timed_by(&self.0) as usize;
+        if points < 2 {
             return Err(Error::Unsupported("frame without this clock"));
         }
-        let mut ticks = [0u64; 2];
+        let ticks = &mut room[..points];
         unsafe {
             self.0.device.raw.get_query_pool_results(
                 self.0.raw,
                 0,
-                &mut ticks,
+                ticks,
                 vk::QueryResultFlags::TYPE_64,
             )
         }
         .named("vkGetQueryPoolResults")?;
-        Ok(elapsed(ticks[0], ticks[1], self.bits(), self.period()))
+        Ok(ticks)
     }
 }
 

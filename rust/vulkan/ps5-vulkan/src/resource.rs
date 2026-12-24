@@ -66,12 +66,16 @@ unsafe fn allocate(
     } else {
         info
     };
-    unsafe { device.raw.allocate_memory(&info, None) }.named("vkAllocateMemory")
+    let memory = unsafe { device.raw.allocate_memory(&info, None) }.named("vkAllocateMemory")?;
+    device.took(needs.size);
+    Ok(memory)
 }
 
 struct BufferInner {
     raw: vk::Buffer,
     memory: vk::DeviceMemory,
+    /// Size of the memory.
+    bytes: u64,
     mapped: *mut u8,
     size: usize,
     usage: vk::BufferUsageFlags,
@@ -86,7 +90,7 @@ impl Drop for BufferInner {
             }
             raw.destroy_buffer(self.raw, None);
             if self.memory != vk::DeviceMemory::null() {
-                raw.free_memory(self.memory, None);
+                self.device.free(self.memory, self.bytes);
             }
         });
     }
@@ -119,6 +123,7 @@ impl Buffer {
         let mut inner = BufferInner {
             raw,
             memory: vk::DeviceMemory::null(),
+            bytes: 0,
             mapped: core::ptr::null_mut(),
             size,
             usage,
@@ -126,6 +131,7 @@ impl Buffer {
         };
         let needs = unsafe { api.get_buffer_memory_requirements(raw) };
         inner.memory = unsafe { allocate(&device.0, needs, place, address) }?;
+        inner.bytes = needs.size;
         unsafe { api.bind_buffer_memory(raw, inner.memory, 0) }.named("vkBindBufferMemory")?;
         if place == Place::Host {
             let flags = vk::MemoryMapFlags::empty();
@@ -207,6 +213,8 @@ pub struct ImageInfo {
 struct ImageInner {
     raw: vk::Image,
     memory: vk::DeviceMemory,
+    /// Size of the memory.
+    bytes: u64,
     view: vk::ImageView,
     info: ImageInfo,
     layers: u32,
@@ -221,7 +229,7 @@ impl Drop for ImageInner {
             }
             raw.destroy_image(self.raw, None);
             if self.memory != vk::DeviceMemory::null() {
-                raw.free_memory(self.memory, None);
+                self.device.free(self.memory, self.bytes);
             }
         });
     }
@@ -282,6 +290,7 @@ impl Image {
         let mut inner = ImageInner {
             raw,
             memory: vk::DeviceMemory::null(),
+            bytes: 0,
             view: vk::ImageView::null(),
             info: *info,
             layers,
@@ -289,6 +298,7 @@ impl Image {
         };
         let needs = unsafe { api.get_image_memory_requirements(raw) };
         inner.memory = unsafe { allocate(&device.0, needs, Place::Device, false) }?;
+        inner.bytes = needs.size;
         unsafe { api.bind_image_memory(raw, inner.memory, 0) }.named("vkBindImageMemory")?;
         let view = vk::ImageViewCreateInfo::default()
             .image(raw)
