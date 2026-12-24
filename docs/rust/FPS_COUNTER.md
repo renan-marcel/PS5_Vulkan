@@ -24,8 +24,10 @@ fps pass=0 frames=600 average=59.940 worst=59.871
 overlay pass=0 text="60 FPS|GPU 0.3 MS" pixels=43092 match=1
 ```
 
-- A última imagem de cada rodada é copiada da GPU e todos os pixels do painel
-  são comparados com o texto esperado. Uma diferença reprova o teste.
+- Ao fim de cada rodada, um quadro extra repete o último, fora dos 600 medidos.
+  O painel é copiado da GPU e todos os seus pixels são comparados com o texto
+  esperado. Uma diferença reprova o teste. A cópia fica fora da rodada porque
+  o ps5vk a executa na CPU, o que alongaria um quadro medido.
 - Logs anteriores, sem essas linhas, continuam aceitos pelos validadores.
 
 ## Decisão

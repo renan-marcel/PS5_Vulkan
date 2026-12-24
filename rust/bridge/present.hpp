@@ -86,8 +86,9 @@ struct Presentation
     FpsCounter fps{};
     FpsOverlay overlay{};
     VkRenderPass panel{};
-    // Copy of the panel after the last frame of a round, past the three pixels.
+    // Copy of the panel in the unmeasured proof frame, past the three pixels.
     static constexpr uint32_t panelOffset = 256;
+    bool proving{};
 #ifdef GRAPHICS_STRESS
     GraphicsRun graphics{};
     GpuClock clock{};
@@ -428,7 +429,39 @@ struct Presentation
         render.CmdEndRenderPass(cmd);
     }
 
-    // Compare every pixel of the panel in the last frame of the round.
+    // Repeat the last frame outside the measured round and read its panel back.
+    // ps5vk copies images on the CPU, which would lengthen a measured frame.
+    // Follows ps5vk_present: 2 means that work or a semaphore may be pending.
+    int provePanel(unsigned pass)
+    {
+        const auto acquired = invoke(Acquire, 599, 2000000000);
+        if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
+        {
+            record(base.log, "overlay pass=%u acquire=%d", pass, int(acquired));
+            return -1;
+        }
+        proving = true;
+        auto rc = invoke(Record, 599, 0);
+        proving = false;
+        if (rc == VK_SUCCESS)
+            rc = invoke(Submit, 599, 0);
+        if (rc != VK_SUCCESS)
+        {
+            record(base.log, "overlay pass=%u submit=%d", pass, int(rc));
+            return 2;
+        }
+        const auto presented = invoke(Present, 599, 0);
+        rc = invoke(Wait, 599, 5000000000);
+        if (rc != VK_SUCCESS || acquired != VK_SUCCESS || presented != VK_SUCCESS)
+        {
+            record(base.log, "overlay pass=%u acquire=%d present=%d wait=%d", pass, int(acquired),
+                   int(presented), int(rc));
+            return rc != VK_SUCCESS ? 2 : -1;
+        }
+        return checkPanel(pass) ? 0 : -1;
+    }
+
+    // Compare every pixel of the panel with the text of the last frame.
     bool checkPanel(unsigned pass) const
     {
         const uint32_t cell = FpsOverlay::scale(h);
@@ -519,7 +552,7 @@ struct Presentation
         regions[3].imageOffset = {area.offset.x, area.offset.y, 0};
         regions[3].imageExtent = {area.extent.width, area.extent.height, 1};
         render.CmdCopyImageToBuffer(t.cmd, barrier.image, barrier.newLayout, t.buffers[1],
-                                    frame == 599 ? 4 : 3, regions);
+                                    proving ? 4 : 3, regions);
         WSI_CHECK(t.invoke(HOST_BARRIER, 0, 0, io));
         barrier.oldLayout = barrier.newLayout;
         barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -681,8 +714,8 @@ inline int32_t present(PFN_vkGetInstanceProcAddr lookup, VkInstance instance, Vk
         if (!rc && elapsed < 8000)
             rc = -1;
 #endif
-        if (!rc && (!p.fps.valid() || !p.checkPanel(pass)))
-            rc = -1;
+        if (!rc)
+            rc = p.fps.valid() ? p.provePanel(pass) : -1;
     }
     if (rc == 2 || p.keep || (p.chain && p.DeviceWaitIdle(base.device) != VK_SUCCESS))
         return 2;
