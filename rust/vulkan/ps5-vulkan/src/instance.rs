@@ -165,6 +165,19 @@ impl PhysicalDevice {
         unsafe { self.instance.raw.get_physical_device_properties(self.raw) }
     }
 
+    /// Fill in the supported features, including the structures chained to `out`.
+    pub fn features(&self, out: &mut vk::PhysicalDeviceFeatures2<'_>) {
+        let api = &self.instance.raw;
+        unsafe { api.get_physical_device_features2(self.raw, out) };
+    }
+
+    /// What images of this format can do with the optimal layout.
+    pub fn format_features(&self, format: vk::Format) -> vk::FormatFeatureFlags {
+        let api = &self.instance.raw;
+        unsafe { api.get_physical_device_format_properties(self.raw, format) }
+            .optimal_tiling_features
+    }
+
     /// Modes of the first display.
     pub fn display_modes(&self) -> Result<Vec<DisplayMode>> {
         let api = self

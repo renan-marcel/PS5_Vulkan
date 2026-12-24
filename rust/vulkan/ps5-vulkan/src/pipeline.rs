@@ -1,12 +1,13 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Device, Error, Frame, Result, Swapchain, SwapchainImage,
+    Device, Error, Frame, Held, Object, PipelineLayout, Result, Swapchain, SwapchainImage,
     device::{DeviceInner, same},
     error::Named,
+    resource::LayoutInner,
     surface::SwapchainInner,
 };
-use alloc::rc::Rc;
+use alloc::{rc::Rc, vec::Vec};
 use ash::vk;
 
 const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
@@ -50,6 +51,19 @@ impl ImageView {
             extent: image.extent(),
             chain: image.chain.clone(),
         })))
+    }
+}
+
+impl ImageView {
+    /// The Vulkan handle. Valid while the view lives.
+    pub fn raw(&self) -> vk::ImageView {
+        self.0.raw
+    }
+}
+
+impl Object for ImageView {
+    fn hold(&self) -> Held {
+        Held(self.0.clone())
     }
 }
 
@@ -198,19 +212,15 @@ impl Drop for Shader<'_> {
 
 pub(crate) struct PipelineInner {
     pub raw: vk::Pipeline,
-    pub layout: vk::PipelineLayout,
+    pub layout: Rc<LayoutInner>,
     pub push_stages: vk::ShaderStageFlags,
-    device: Rc<DeviceInner>,
 }
 
 impl Drop for PipelineInner {
     fn drop(&mut self) {
-        self.device.release(|raw| unsafe {
-            if self.raw != vk::Pipeline::null() {
-                raw.destroy_pipeline(self.raw, None);
-            }
-            raw.destroy_pipeline_layout(self.layout, None);
-        });
+        self.layout
+            .device
+            .release(|raw| unsafe { raw.destroy_pipeline(self.raw, None) });
     }
 }
 
@@ -225,9 +235,6 @@ impl Pipeline {
     /// interfaces, and read nothing but push constants within `push_size`.
     pub unsafe fn new(device: &Device, pass: &RenderPass, info: &PipelineInfo<'_>) -> Result<Self> {
         device.same(&pass.0.device)?;
-        let api = &device.0.raw;
-        let vertex = unsafe { Shader::new(&device.0, info.vertex) }?;
-        let fragment = unsafe { Shader::new(&device.0, info.fragment) }?;
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(info.push_stages)
             .size(info.push_size)];
@@ -236,24 +243,10 @@ impl Pipeline {
         } else {
             &ranges
         };
-        let layout = vk::PipelineLayoutCreateInfo::default().push_constant_ranges(ranges);
-        let layout =
-            unsafe { api.create_pipeline_layout(&layout, None) }.named("vkCreatePipelineLayout")?;
-        let mut inner = PipelineInner {
-            raw: vk::Pipeline::null(),
-            layout,
-            push_stages: info.push_stages,
-            device: device.0.clone(),
-        };
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::VERTEX)
-                .module(vertex.raw)
-                .name(c"main"),
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(fragment.raw)
-                .name(c"main"),
+        let layout = PipelineLayout::new(device, &[], ranges)?;
+        let shaders = [
+            (vk::ShaderStageFlags::VERTEX, info.vertex),
+            (vk::ShaderStageFlags::FRAGMENT, info.fragment),
         ];
         let input = vk::PipelineVertexInputStateCreateInfo::default();
         let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
@@ -281,22 +274,57 @@ impl Pipeline {
         let blends = [blend];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
         let create = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
             .vertex_input_state(&input)
             .input_assembly_state(&assembly)
             .viewport_state(&viewport)
             .rasterization_state(&raster)
             .multisample_state(&samples)
             .color_blend_state(&blend)
-            .layout(layout)
             .render_pass(pass.0.raw);
+        let mut pipeline = unsafe { Self::graphics(&layout, &shaders, create) }?;
+        if let Some(inner) = Rc::get_mut(&mut pipeline.0) {
+            inner.push_stages = info.push_stages;
+        }
+        Ok(pipeline)
+    }
+
+    /// Compile a graphics pipeline with any fixed state. The stages and the
+    /// layout of `info` are filled in here.
+    ///
+    /// # Safety
+    /// The shaders must be valid SPIR-V for this device with an entry point
+    /// named `main`, must match each other and `layout`, and `info` must be
+    /// valid with them.
+    pub unsafe fn graphics(
+        layout: &PipelineLayout,
+        shaders: &[(vk::ShaderStageFlags, &[u32])],
+        info: vk::GraphicsPipelineCreateInfo<'_>,
+    ) -> Result<Self> {
+        let device = &layout.0.device;
+        let api = &device.raw;
+        let mut modules = Vec::with_capacity(shaders.len());
+        for (_, code) in shaders {
+            modules.push(unsafe { Shader::new(device, code) }?);
+        }
+        let stages: Vec<_> = (shaders.iter().zip(&modules))
+            .map(|((stage, _), module)| {
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(*stage)
+                    .module(module.raw)
+                    .name(c"main")
+            })
+            .collect();
+        let create = info.stages(&stages).layout(layout.0.raw);
         // On failure the returned handles are meaningless. Read none of them.
         let list =
             unsafe { api.create_graphics_pipelines(vk::PipelineCache::null(), &[create], None) }
                 .map_err(|(_, result)| result)
                 .named("vkCreateGraphicsPipelines")?;
-        inner.raw = list[0];
-        Ok(Self(Rc::new(inner)))
+        Ok(Self(Rc::new(PipelineInner {
+            raw: list[0],
+            layout: layout.0.clone(),
+            push_stages: vk::ShaderStageFlags::empty(),
+        })))
     }
 }
 

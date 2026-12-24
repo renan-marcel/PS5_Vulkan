@@ -6,9 +6,9 @@ use crate::{
     instance::{InstanceInner, has},
     required,
 };
-use alloc::rc::Rc;
+use alloc::{rc::Rc, vec::Vec};
 use ash::{khr, vk};
-use core::ops::Deref;
+use core::{ffi::CStr, ops::Deref};
 
 pub(crate) struct DeviceInner {
     pub raw: ash::Device,
@@ -17,6 +17,8 @@ pub(crate) struct DeviceInner {
     pub family: u32,
     /// Memory types that are both host visible and coherent.
     pub host_types: u32,
+    /// Memory types close to the GPU.
+    pub local_types: u32,
     pub timestamp_bits: u32,
     pub timestamp_period: f32,
     pub physical: PhysicalDevice,
@@ -71,6 +73,16 @@ impl Deref for Device {
 impl Device {
     /// Create a device with `VK_KHR_swapchain` and the first graphics queue.
     pub fn new(physical: &PhysicalDevice) -> Result<Self> {
+        Self::with_features(physical, &[], &mut vk::PhysicalDeviceFeatures2::default())
+    }
+
+    /// Like [`new`](Self::new), with more extensions and features. Ask
+    /// [`PhysicalDevice::features`] first: the driver refuses what it lacks.
+    pub fn with_features(
+        physical: &PhysicalDevice,
+        extensions: &[&'static CStr],
+        features: &mut vk::PhysicalDeviceFeatures2<'_>,
+    ) -> Result<Self> {
         let instance = &physical.instance;
         let api = &instance.raw;
         let families = unsafe { api.get_physical_device_queue_family_properties(physical.raw) };
@@ -80,25 +92,29 @@ impl Device {
             .ok_or(Error::Unsupported("graphics queue"))?;
         let available = unsafe { api.enumerate_device_extension_properties(physical.raw) }
             .named("vkEnumerateDeviceExtensionProperties")?;
-        if !has(&available, khr::swapchain::NAME) {
-            return Err(Error::MissingExtension(khr::swapchain::NAME));
+        let names = || {
+            [khr::swapchain::NAME]
+                .into_iter()
+                .chain(extensions.iter().copied())
+        };
+        if let Some(name) = names().find(|name| !has(&available, name)) {
+            return Err(Error::MissingExtension(name));
         }
         let memory = unsafe { api.get_physical_device_memory_properties(physical.raw) };
-        let wanted = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-        let host_types = memory
-            .memory_types_as_slice()
-            .iter()
-            .enumerate()
-            .filter(|(_, kind)| kind.property_flags.contains(wanted))
-            .fold(0, |mask, (i, _)| mask | 1 << i);
+        let types = |wanted| {
+            (memory.memory_types_as_slice().iter().enumerate())
+                .filter(|(_, kind)| kind.property_flags.contains(wanted))
+                .fold(0, |mask, (i, _)| mask | 1 << i)
+        };
 
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
-        let extensions = [khr::swapchain::NAME.as_ptr()];
+        let extensions: Vec<_> = names().map(CStr::as_ptr).collect();
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
-            .enabled_extension_names(&extensions);
+            .enabled_extension_names(&extensions)
+            .push_next(features);
         let raw =
             unsafe { api.create_device(physical.raw, &info, None) }.named("vkCreateDevice")?;
         for name in required::DEVICE {
@@ -118,7 +134,10 @@ impl Device {
             swapchain: khr::swapchain::Device::new(api, &raw),
             raw,
             family,
-            host_types,
+            host_types: types(
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            ),
+            local_types: types(vk::MemoryPropertyFlags::DEVICE_LOCAL),
             timestamp_bits: queue.timestamp_valid_bits,
             timestamp_period: limits.timestamp_period,
             physical: physical.clone(),
@@ -127,6 +146,11 @@ impl Device {
             return Err(Error::Unsupported("graphics queue"));
         }
         Ok(Self(Rc::new(inner)))
+    }
+
+    /// Vulkan's own functions, for commands that this crate does not wrap.
+    pub fn raw(&self) -> &ash::Device {
+        &self.0.raw
     }
 
     /// Index of the queue family in use.

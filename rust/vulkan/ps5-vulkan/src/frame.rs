@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Device, Error, Framebuffer, Pipeline, RenderPass, Result, Swapchain, Timestamps,
+    Device, Error, Framebuffer, Object, Pipeline, RenderPass, Result, Swapchain, Timestamps,
     device::{DeviceInner, same},
     error::Named,
     pipeline::TimestampsInner,
@@ -11,7 +11,7 @@ use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use ash::vk;
 
 /// Anything the recorded commands use.
-trait Keep {}
+pub(crate) trait Keep {}
 impl<T> Keep for T {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,6 +289,8 @@ impl Inner {
 /// How commands use the frame's image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageUse {
+    /// Nothing yet. The contents are lost. Only as a source.
+    Discard,
     /// Drawing.
     Color,
     /// Reading with a copy.
@@ -300,6 +302,7 @@ pub enum ImageUse {
 impl ImageUse {
     fn layout(self) -> vk::ImageLayout {
         match self {
+            Self::Discard => vk::ImageLayout::UNDEFINED,
             Self::Color => vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             Self::CopySource => vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             Self::Present => vk::ImageLayout::PRESENT_SRC_KHR,
@@ -308,7 +311,7 @@ impl ImageUse {
 
     fn stage(self) -> vk::PipelineStageFlags {
         match self {
-            Self::Color => vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            Self::Discard | Self::Color => vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
             Self::CopySource => vk::PipelineStageFlags::TRANSFER,
             Self::Present => vk::PipelineStageFlags::BOTTOM_OF_PIPE,
         }
@@ -320,7 +323,7 @@ impl ImageUse {
                 vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
             }
             Self::CopySource => vk::AccessFlags::TRANSFER_READ,
-            Self::Present => vk::AccessFlags::empty(),
+            Self::Discard | Self::Present => vk::AccessFlags::empty(),
         }
     }
 }
@@ -331,6 +334,18 @@ impl ImageUse {
 impl Recording {
     fn api(&self) -> (&ash::Device, vk::CommandBuffer) {
         (&self.0.device.raw, self.0.commands)
+    }
+
+    /// Vulkan's own functions and the open command buffer. Every object that
+    /// the commands use must be passed to [`keep`](Self::keep) or outlive the
+    /// frame.
+    pub fn raw(&self) -> (&ash::Device, vk::CommandBuffer) {
+        self.api()
+    }
+
+    /// Keep an object alive until the GPU finishes the frame.
+    pub fn keep(&mut self, object: &impl Object) {
+        self.0.keep.push(object.hold().0);
     }
 
     /// Start the measurement and time the point before the next commands.
@@ -402,7 +417,7 @@ impl Recording {
             let bytes = unsafe {
                 core::slice::from_raw_parts(constants.as_ptr().cast(), size_of_val(constants))
             };
-            let (layout, stages) = (pipeline.0.layout, pipeline.0.push_stages);
+            let (layout, stages) = (pipeline.0.layout.raw, pipeline.0.push_stages);
             unsafe { api.cmd_push_constants(commands, layout, stages, 0, bytes) };
         }
     }

@@ -65,6 +65,8 @@ struct State {
     acquisitions: usize,
     copied: usize,
     memory: BTreeMap<u64, Vec<u32>>,
+    /// Memory that the CPU cannot map.
+    local: Vec<u64>,
     bound: BTreeMap<u64, u64>,
     images: BTreeMap<u64, Vec<u64>>,
     views: BTreeMap<u64, u64>,
@@ -343,6 +345,10 @@ creators! {
     create_render_pass "vkCreateRenderPass" RenderPassCreateInfo RenderPass;
     create_shader_module "vkCreateShaderModule" ShaderModuleCreateInfo ShaderModule;
     create_pipeline_layout "vkCreatePipelineLayout" PipelineLayoutCreateInfo PipelineLayout;
+    create_image "vkCreateImage" ImageCreateInfo Image;
+    create_sampler "vkCreateSampler" SamplerCreateInfo Sampler;
+    create_set_layout "vkCreateDescriptorSetLayout" DescriptorSetLayoutCreateInfo DescriptorSetLayout;
+    create_descriptor_pool "vkCreateDescriptorPool" DescriptorPoolCreateInfo DescriptorPool;
     create_query_pool "vkCreateQueryPool" QueryPoolCreateInfo QueryPool;
 }
 
@@ -354,6 +360,10 @@ destructors! {
     destroy_render_pass RenderPass;
     destroy_shader_module ShaderModule;
     destroy_pipeline_layout PipelineLayout;
+    destroy_image Image;
+    destroy_sampler Sampler;
+    destroy_set_layout DescriptorSetLayout;
+    destroy_descriptor_pool DescriptorPool;
     destroy_query_pool QueryPool;
     destroy_pipeline Pipeline;
     destroy_framebuffer Framebuffer;
@@ -770,7 +780,8 @@ unsafe extern "system" fn create_image_view(
         attempt!(s, "vkCreateImageView");
         let image = unsafe { &*info }.image.as_raw();
         let chain = s.images.iter().find(|(_, list)| list.contains(&image));
-        let chain = chain.map_or(0, |(&chain, _)| chain);
+        // An image of the application is its own parent.
+        let chain = chain.map_or(image, |(&chain, _)| chain);
         let view = s.create("ImageView", &[device.as_raw(), chain]);
         s.views.insert(view, image);
         unsafe { *out = vk::ImageView::from_raw(view) };
@@ -812,7 +823,9 @@ unsafe extern "system" fn create_graphics_pipelines(
             let module = unsafe { &*info.p_stages.add(i) }.module;
             s.check("pipeline", module.as_raw(), "ShaderModule");
         }
-        s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
+        if info.render_pass != vk::RenderPass::null() {
+            s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
+        }
         let pipeline = s.create("Pipeline", &[device.as_raw(), info.layout.as_raw()]);
         unsafe { *out = vk::Pipeline::from_raw(pipeline) };
         vk::Result::SUCCESS
@@ -833,6 +846,95 @@ unsafe extern "system" fn buffer_requirements(
     unsafe { *out = needs };
 }
 
+unsafe extern "system" fn image_requirements(
+    _: vk::Device,
+    _: vk::Image,
+    out: *mut vk::MemoryRequirements,
+) {
+    unsafe { buffer_requirements(vk::Device::null(), vk::Buffer::null(), out) };
+}
+
+unsafe extern "system" fn bind_image_memory(
+    _: vk::Device,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    _: u64,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkBindImageMemory");
+        if let Some(object) = s.objects.get_mut(&image.as_raw()) {
+            object.parents.push(memory.as_raw());
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn allocate_sets(
+    _: vk::Device,
+    info: *const vk::DescriptorSetAllocateInfo<'_>,
+    out: *mut vk::DescriptorSet,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkAllocateDescriptorSets");
+        let info = unsafe { &*info };
+        s.check(
+            "set",
+            unsafe { *info.p_set_layouts }.as_raw(),
+            "DescriptorSetLayout",
+        );
+        // Freed with the pool, which it remembers.
+        let pool = info.descriptor_pool.as_raw();
+        unsafe { *out = vk::DescriptorSet::from_raw(pool + 1) };
+        vk::Result::SUCCESS
+    })
+}
+
+/// The pool becomes a child of what its set uses, so the order is checked.
+unsafe extern "system" fn update_sets(
+    _: vk::Device,
+    _: u32,
+    write: *const vk::WriteDescriptorSet<'_>,
+    _: u32,
+    _: *const vk::CopyDescriptorSet<'_>,
+) {
+    with(|s| {
+        let write = unsafe { &*write };
+        let mut used = Vec::new();
+        if let Some(buffer) = unsafe { write.p_buffer_info.as_ref() } {
+            s.check("set", buffer.buffer.as_raw(), "Buffer");
+            used.push(buffer.buffer.as_raw());
+        }
+        if let Some(image) = unsafe { write.p_image_info.as_ref() } {
+            s.check("set", image.image_view.as_raw(), "ImageView");
+            s.check("set", image.sampler.as_raw(), "Sampler");
+            used.extend([image.image_view.as_raw(), image.sampler.as_raw()]);
+        }
+        let pool = write.dst_set.as_raw() - 1;
+        if let Some(object) = s.objects.get_mut(&pool) {
+            object.parents.extend(used);
+        }
+    });
+}
+
+unsafe extern "system" fn features(
+    _: vk::PhysicalDevice,
+    out: *mut vk::PhysicalDeviceFeatures2<'_>,
+) {
+    unsafe { (*out).features.sampler_anisotropy = vk::TRUE };
+}
+
+unsafe extern "system" fn format_properties(
+    _: vk::PhysicalDevice,
+    format: vk::Format,
+    out: *mut vk::FormatProperties,
+) {
+    let mut properties = vk::FormatProperties::default();
+    if format == vk::Format::R8G8B8A8_UNORM {
+        properties.optimal_tiling_features = vk::FormatFeatureFlags::SAMPLED_IMAGE;
+    }
+    unsafe { *out = properties };
+}
+
 unsafe extern "system" fn allocate_memory(
     device: vk::Device,
     info: *const vk::MemoryAllocateInfo<'_>,
@@ -842,10 +944,10 @@ unsafe extern "system" fn allocate_memory(
     with(|s| {
         attempt!(s, "vkAllocateMemory");
         let info = unsafe { &*info };
-        if info.memory_type_index != 1 {
-            s.problem("memory is not host visible".into());
-        }
         let memory = s.create("DeviceMemory", &[device.as_raw()]);
+        if info.memory_type_index != 1 {
+            s.local.push(memory);
+        }
         s.memory
             .insert(memory, vec![0; info.allocation_size as usize / 4]);
         unsafe { *out = vk::DeviceMemory::from_raw(memory) };
@@ -890,6 +992,9 @@ unsafe extern "system" fn map_memory(
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkMapMemory");
+        if s.local.contains(&memory.as_raw()) {
+            s.problem("memory is not host visible".into());
+        }
         match s.memory.get_mut(&memory.as_raw()) {
             Some(words) => unsafe { *out = words.as_mut_ptr().cast() },
             None => s.problem("map of dead memory".into()),
@@ -981,10 +1086,13 @@ unsafe extern "system" fn queue_submit(
         if s.recording {
             s.problem("submission of an open command buffer".into());
         }
-        let semaphores =
-            unsafe { [*info.p_wait_semaphores, *info.p_signal_semaphores].map(Handle::as_raw) };
         let mut used = s.used.clone();
-        used.extend(semaphores);
+        for (count, list) in [
+            (info.wait_semaphore_count, info.p_wait_semaphores),
+            (info.signal_semaphore_count, info.p_signal_semaphores),
+        ] {
+            used.extend((0..count as usize).map(|i| unsafe { *list.add(i) }.as_raw()));
+        }
         used.push(fence.as_raw());
         for handle in &used {
             if !s.objects.contains_key(handle) {
@@ -1244,6 +1352,20 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkBindBufferMemory" PFN_vkBindBufferMemory bind_buffer_memory;
         b"vkMapMemory" PFN_vkMapMemory map_memory;
         b"vkUnmapMemory" PFN_vkUnmapMemory unmap_memory;
+        b"vkGetPhysicalDeviceFeatures2" PFN_vkGetPhysicalDeviceFeatures2 features;
+        b"vkGetPhysicalDeviceFormatProperties" PFN_vkGetPhysicalDeviceFormatProperties format_properties;
+        b"vkCreateImage" PFN_vkCreateImage create_image;
+        b"vkDestroyImage" PFN_vkDestroyImage destroy_image;
+        b"vkGetImageMemoryRequirements" PFN_vkGetImageMemoryRequirements image_requirements;
+        b"vkBindImageMemory" PFN_vkBindImageMemory bind_image_memory;
+        b"vkCreateSampler" PFN_vkCreateSampler create_sampler;
+        b"vkDestroySampler" PFN_vkDestroySampler destroy_sampler;
+        b"vkCreateDescriptorSetLayout" PFN_vkCreateDescriptorSetLayout create_set_layout;
+        b"vkDestroyDescriptorSetLayout" PFN_vkDestroyDescriptorSetLayout destroy_set_layout;
+        b"vkCreateDescriptorPool" PFN_vkCreateDescriptorPool create_descriptor_pool;
+        b"vkDestroyDescriptorPool" PFN_vkDestroyDescriptorPool destroy_descriptor_pool;
+        b"vkAllocateDescriptorSets" PFN_vkAllocateDescriptorSets allocate_sets;
+        b"vkUpdateDescriptorSets" PFN_vkUpdateDescriptorSets update_sets;
         b"vkCreateImageView" PFN_vkCreateImageView create_image_view;
         b"vkDestroyImageView" PFN_vkDestroyImageView destroy_image_view;
         b"vkCreateRenderPass" PFN_vkCreateRenderPass create_render_pass;
