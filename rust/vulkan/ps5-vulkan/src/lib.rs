@@ -9,7 +9,9 @@
 //!   [`Instance::retained`] reports it.
 //!
 //! The layer covers object lifetimes. Image layouts, barriers and draw
-//! parameters stay with the caller, so recording commands is `unsafe`.
+//! parameters stay with the caller, so recording commands is `unsafe`. Commands
+//! that the layer does not wrap go through [`Recording::raw`], and
+//! [`Recording::keep`] keeps their objects alive.
 #![no_std]
 
 extern crate alloc;
@@ -19,15 +21,20 @@ mod error;
 mod frame;
 mod instance;
 mod pipeline;
+mod resource;
 mod surface;
 
-pub use ash::vk;
+pub use ash::{self, vk};
 pub use device::Device;
 pub use error::{Error, Result};
 pub use frame::{Acquired, Failed, Frame, ImageUse, Pending, Recorded, Recording};
 pub use instance::{DisplayMode, Instance, Output, PhysicalDevice};
 pub use pipeline::{
-    Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Timestamps,
+    Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage, Timestamps,
+};
+pub use resource::{
+    Binding, Buffer, DescriptorLayout, DescriptorSet, Held, Image, ImageInfo, Object,
+    PipelineLayout, Place, Sampler, Slot, levels,
 };
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
 
@@ -41,6 +48,8 @@ pub mod required {
         c"vkDestroyInstance",
         c"vkEnumeratePhysicalDevices",
         c"vkGetPhysicalDeviceProperties",
+        c"vkGetPhysicalDeviceFeatures2",
+        c"vkGetPhysicalDeviceFormatProperties",
         c"vkGetPhysicalDeviceQueueFamilyProperties",
         c"vkGetPhysicalDeviceMemoryProperties",
         c"vkEnumerateDeviceExtensionProperties",
@@ -92,6 +101,18 @@ pub mod required {
         c"vkBindBufferMemory",
         c"vkMapMemory",
         c"vkUnmapMemory",
+        c"vkCreateImage",
+        c"vkDestroyImage",
+        c"vkGetImageMemoryRequirements",
+        c"vkBindImageMemory",
+        c"vkCreateSampler",
+        c"vkDestroySampler",
+        c"vkCreateDescriptorSetLayout",
+        c"vkDestroyDescriptorSetLayout",
+        c"vkCreateDescriptorPool",
+        c"vkDestroyDescriptorPool",
+        c"vkAllocateDescriptorSets",
+        c"vkUpdateDescriptorSets",
         c"vkCreateImageView",
         c"vkDestroyImageView",
         c"vkCreateRenderPass",

@@ -65,6 +65,10 @@ struct State {
     acquisitions: usize,
     copied: usize,
     memory: BTreeMap<u64, Vec<u32>>,
+    /// Memory that the CPU cannot map.
+    local: Vec<u64>,
+    /// Sizes of the buffers.
+    sizes: BTreeMap<u64, u64>,
     bound: BTreeMap<u64, u64>,
     images: BTreeMap<u64, Vec<u64>>,
     views: BTreeMap<u64, u64>,
@@ -339,10 +343,13 @@ creators! {
     create_semaphore "vkCreateSemaphore" SemaphoreCreateInfo Semaphore;
     create_fence "vkCreateFence" FenceCreateInfo Fence;
     create_command_pool "vkCreateCommandPool" CommandPoolCreateInfo CommandPool;
-    create_buffer "vkCreateBuffer" BufferCreateInfo Buffer;
     create_render_pass "vkCreateRenderPass" RenderPassCreateInfo RenderPass;
     create_shader_module "vkCreateShaderModule" ShaderModuleCreateInfo ShaderModule;
     create_pipeline_layout "vkCreatePipelineLayout" PipelineLayoutCreateInfo PipelineLayout;
+    create_image "vkCreateImage" ImageCreateInfo Image;
+    create_sampler "vkCreateSampler" SamplerCreateInfo Sampler;
+    create_set_layout "vkCreateDescriptorSetLayout" DescriptorSetLayoutCreateInfo DescriptorSetLayout;
+    create_descriptor_pool "vkCreateDescriptorPool" DescriptorPoolCreateInfo DescriptorPool;
     create_query_pool "vkCreateQueryPool" QueryPoolCreateInfo QueryPool;
 }
 
@@ -354,6 +361,10 @@ destructors! {
     destroy_render_pass RenderPass;
     destroy_shader_module ShaderModule;
     destroy_pipeline_layout PipelineLayout;
+    destroy_image Image;
+    destroy_sampler Sampler;
+    destroy_set_layout DescriptorSetLayout;
+    destroy_descriptor_pool DescriptorPool;
     destroy_query_pool QueryPool;
     destroy_pipeline Pipeline;
     destroy_framebuffer Framebuffer;
@@ -770,7 +781,8 @@ unsafe extern "system" fn create_image_view(
         attempt!(s, "vkCreateImageView");
         let image = unsafe { &*info }.image.as_raw();
         let chain = s.images.iter().find(|(_, list)| list.contains(&image));
-        let chain = chain.map_or(0, |(&chain, _)| chain);
+        // An image of the application is its own parent.
+        let chain = chain.map_or(image, |(&chain, _)| chain);
         let view = s.create("ImageView", &[device.as_raw(), chain]);
         s.views.insert(view, image);
         unsafe { *out = vk::ImageView::from_raw(view) };
@@ -809,28 +821,290 @@ unsafe extern "system" fn create_graphics_pipelines(
         attempt!(s, "vkCreateGraphicsPipelines");
         let info = unsafe { &*info };
         for i in 0..info.stage_count as usize {
-            let module = unsafe { &*info.p_stages.add(i) }.module;
-            s.check("pipeline", module.as_raw(), "ShaderModule");
+            let stage = unsafe { &*info.p_stages.add(i) };
+            s.check("pipeline", stage.module.as_raw(), "ShaderModule");
+            let constants = unsafe { stage.p_specialization_info.as_ref() };
+            if constants.is_some_and(|c| c.data_size != c.map_entry_count as usize * 4) {
+                s.problem("constants do not fill their data".into());
+            }
         }
-        s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
+        if info.render_pass != vk::RenderPass::null() {
+            s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
+        }
         let pipeline = s.create("Pipeline", &[device.as_raw(), info.layout.as_raw()]);
         unsafe { *out = vk::Pipeline::from_raw(pipeline) };
         vk::Result::SUCCESS
     })
 }
 
+unsafe extern "system" fn create_buffer(
+    device: vk::Device,
+    info: *const vk::BufferCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Buffer,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateBuffer");
+        let buffer = s.create("Buffer", &[device.as_raw()]);
+        s.sizes.insert(buffer, unsafe { (*info).size });
+        unsafe { *out = vk::Buffer::from_raw(buffer) };
+        vk::Result::SUCCESS
+    })
+}
+
 unsafe extern "system" fn buffer_requirements(
     _: vk::Device,
-    _: vk::Buffer,
+    buffer: vk::Buffer,
     out: *mut vk::MemoryRequirements,
 ) {
-    // Larger than any copy of the tests.
+    let size = with(|s| s.sizes.get(&buffer.as_raw()).copied().unwrap_or(1));
     let needs = vk::MemoryRequirements {
-        size: 4 << 20,
+        size: size.next_multiple_of(256),
         alignment: 256,
         memory_type_bits: 3,
     };
     unsafe { *out = needs };
+}
+
+unsafe extern "system" fn image_requirements(
+    _: vk::Device,
+    _: vk::Image,
+    out: *mut vk::MemoryRequirements,
+) {
+    unsafe { buffer_requirements(vk::Device::null(), vk::Buffer::null(), out) };
+}
+
+unsafe extern "system" fn bind_image_memory(
+    _: vk::Device,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    _: u64,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkBindImageMemory");
+        if let Some(object) = s.objects.get_mut(&image.as_raw()) {
+            object.parents.push(memory.as_raw());
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn allocate_sets(
+    _: vk::Device,
+    info: *const vk::DescriptorSetAllocateInfo<'_>,
+    out: *mut vk::DescriptorSet,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkAllocateDescriptorSets");
+        let info = unsafe { &*info };
+        s.check(
+            "set",
+            unsafe { *info.p_set_layouts }.as_raw(),
+            "DescriptorSetLayout",
+        );
+        // Freed with the pool, which it remembers.
+        let pool = info.descriptor_pool.as_raw();
+        unsafe { *out = vk::DescriptorSet::from_raw(pool + 1) };
+        vk::Result::SUCCESS
+    })
+}
+
+/// The pool becomes a child of what its set uses, so the order is checked.
+unsafe extern "system" fn update_sets(
+    _: vk::Device,
+    _: u32,
+    write: *const vk::WriteDescriptorSet<'_>,
+    _: u32,
+    _: *const vk::CopyDescriptorSet<'_>,
+) {
+    with(|s| {
+        let write = unsafe { &*write };
+        let mut used = Vec::new();
+        if let Some(buffer) = unsafe { write.p_buffer_info.as_ref() } {
+            s.check("set", buffer.buffer.as_raw(), "Buffer");
+            used.push(buffer.buffer.as_raw());
+        }
+        if let Some(image) = unsafe { write.p_image_info.as_ref() } {
+            s.check("set", image.image_view.as_raw(), "ImageView");
+            s.check("set", image.sampler.as_raw(), "Sampler");
+            used.extend([image.image_view.as_raw(), image.sampler.as_raw()]);
+        }
+        let pool = write.dst_set.as_raw() - 1;
+        if let Some(object) = s.objects.get_mut(&pool) {
+            object.parents.extend(used);
+        }
+    });
+}
+
+unsafe extern "system" fn features(
+    _: vk::PhysicalDevice,
+    out: *mut vk::PhysicalDeviceFeatures2<'_>,
+) {
+    unsafe {
+        (*out).features.sampler_anisotropy = vk::TRUE;
+        (*out).features.fill_mode_non_solid = vk::TRUE;
+        let mut next = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
+        while let Some(item) = next.as_mut() {
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES {
+                let features = next.cast::<vk::PhysicalDeviceVulkan13Features<'_>>();
+                (*features).dynamic_rendering = vk::TRUE;
+            }
+            next = item.p_next;
+        }
+    }
+}
+
+unsafe extern "system" fn format_properties(
+    _: vk::PhysicalDevice,
+    _: vk::Format,
+    out: *mut vk::FormatProperties,
+) {
+    let properties = vk::FormatProperties {
+        optimal_tiling_features: vk::FormatFeatureFlags::from_raw(u32::MAX),
+        ..Default::default()
+    };
+    unsafe { *out = properties };
+}
+
+unsafe extern "system" fn cmd_begin_rendering(
+    _: vk::CommandBuffer,
+    info: *const vk::RenderingInfo<'_>,
+) {
+    with(|s| {
+        let info = unsafe { &*info };
+        let views = (0..info.color_attachment_count as usize)
+            .map(|i| unsafe { &*info.p_color_attachments.add(i) })
+            .chain(unsafe { info.p_depth_attachment.as_ref() })
+            .map(|a| a.image_view.as_raw());
+        for view in views.collect::<Vec<_>>() {
+            s.check("rendering", view, "ImageView");
+            s.used.push(view);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_end_rendering(_: vk::CommandBuffer) {}
+
+unsafe extern "system" fn cmd_set_viewport(
+    _: vk::CommandBuffer,
+    _: u32,
+    _: u32,
+    _: *const vk::Viewport,
+) {
+}
+
+unsafe extern "system" fn cmd_set_scissor(
+    _: vk::CommandBuffer,
+    _: u32,
+    _: u32,
+    _: *const vk::Rect2D,
+) {
+}
+
+unsafe extern "system" fn cmd_bind_vertex_buffers(
+    _: vk::CommandBuffer,
+    _: u32,
+    count: u32,
+    buffers: *const vk::Buffer,
+    _: *const vk::DeviceSize,
+) {
+    with(|s| {
+        for i in 0..count as usize {
+            let buffer = unsafe { *buffers.add(i) }.as_raw();
+            s.check("vertices", buffer, "Buffer");
+            s.used.push(buffer);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_bind_index_buffer(
+    _: vk::CommandBuffer,
+    buffer: vk::Buffer,
+    _: vk::DeviceSize,
+    _: vk::IndexType,
+) {
+    with(|s| {
+        s.check("indices", buffer.as_raw(), "Buffer");
+        s.used.push(buffer.as_raw());
+    });
+}
+
+unsafe extern "system" fn cmd_bind_descriptor_sets(
+    _: vk::CommandBuffer,
+    _: vk::PipelineBindPoint,
+    layout: vk::PipelineLayout,
+    _: u32,
+    count: u32,
+    sets: *const vk::DescriptorSet,
+    _: u32,
+    _: *const u32,
+) {
+    with(|s| {
+        s.check("sets", layout.as_raw(), "PipelineLayout");
+        for i in 0..count as usize {
+            let pool = unsafe { *sets.add(i) }.as_raw() - 1;
+            s.check("sets", pool, "DescriptorPool");
+            s.used.push(pool);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_draw_indexed(
+    _: vk::CommandBuffer,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: i32,
+    _: u32,
+) {
+}
+
+unsafe extern "system" fn cmd_copy_buffer(
+    _: vk::CommandBuffer,
+    from: vk::Buffer,
+    to: vk::Buffer,
+    _: u32,
+    _: *const vk::BufferCopy,
+) {
+    with(|s| {
+        for buffer in [from.as_raw(), to.as_raw()] {
+            s.check("copy", buffer, "Buffer");
+            s.used.push(buffer);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_copy_buffer_to_image(
+    _: vk::CommandBuffer,
+    buffer: vk::Buffer,
+    image: vk::Image,
+    _: vk::ImageLayout,
+    _: u32,
+    _: *const vk::BufferImageCopy,
+) {
+    with(|s| {
+        s.check("copy", buffer.as_raw(), "Buffer");
+        s.check("copy", image.as_raw(), "Image");
+        s.used.extend([buffer.as_raw(), image.as_raw()]);
+    });
+}
+
+unsafe extern "system" fn cmd_blit_image(
+    _: vk::CommandBuffer,
+    from: vk::Image,
+    _: vk::ImageLayout,
+    to: vk::Image,
+    _: vk::ImageLayout,
+    _: u32,
+    _: *const vk::ImageBlit,
+    _: vk::Filter,
+) {
+    with(|s| {
+        for image in [from.as_raw(), to.as_raw()] {
+            s.check("blit", image, "Image");
+            s.used.push(image);
+        }
+    });
 }
 
 unsafe extern "system" fn allocate_memory(
@@ -842,10 +1116,10 @@ unsafe extern "system" fn allocate_memory(
     with(|s| {
         attempt!(s, "vkAllocateMemory");
         let info = unsafe { &*info };
-        if info.memory_type_index != 1 {
-            s.problem("memory is not host visible".into());
-        }
         let memory = s.create("DeviceMemory", &[device.as_raw()]);
+        if info.memory_type_index != 1 {
+            s.local.push(memory);
+        }
         s.memory
             .insert(memory, vec![0; info.allocation_size as usize / 4]);
         unsafe { *out = vk::DeviceMemory::from_raw(memory) };
@@ -890,6 +1164,9 @@ unsafe extern "system" fn map_memory(
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkMapMemory");
+        if s.local.contains(&memory.as_raw()) {
+            s.problem("memory is not host visible".into());
+        }
         match s.memory.get_mut(&memory.as_raw()) {
             Some(words) => unsafe { *out = words.as_mut_ptr().cast() },
             None => s.problem("map of dead memory".into()),
@@ -981,10 +1258,13 @@ unsafe extern "system" fn queue_submit(
         if s.recording {
             s.problem("submission of an open command buffer".into());
         }
-        let semaphores =
-            unsafe { [*info.p_wait_semaphores, *info.p_signal_semaphores].map(Handle::as_raw) };
         let mut used = s.used.clone();
-        used.extend(semaphores);
+        for (count, list) in [
+            (info.wait_semaphore_count, info.p_wait_semaphores),
+            (info.signal_semaphore_count, info.p_signal_semaphores),
+        ] {
+            used.extend((0..count as usize).map(|i| unsafe { *list.add(i) }.as_raw()));
+        }
         used.push(fence.as_raw());
         for handle in &used {
             if !s.objects.contains_key(handle) {
@@ -1244,6 +1524,20 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkBindBufferMemory" PFN_vkBindBufferMemory bind_buffer_memory;
         b"vkMapMemory" PFN_vkMapMemory map_memory;
         b"vkUnmapMemory" PFN_vkUnmapMemory unmap_memory;
+        b"vkGetPhysicalDeviceFeatures2" PFN_vkGetPhysicalDeviceFeatures2 features;
+        b"vkGetPhysicalDeviceFormatProperties" PFN_vkGetPhysicalDeviceFormatProperties format_properties;
+        b"vkCreateImage" PFN_vkCreateImage create_image;
+        b"vkDestroyImage" PFN_vkDestroyImage destroy_image;
+        b"vkGetImageMemoryRequirements" PFN_vkGetImageMemoryRequirements image_requirements;
+        b"vkBindImageMemory" PFN_vkBindImageMemory bind_image_memory;
+        b"vkCreateSampler" PFN_vkCreateSampler create_sampler;
+        b"vkDestroySampler" PFN_vkDestroySampler destroy_sampler;
+        b"vkCreateDescriptorSetLayout" PFN_vkCreateDescriptorSetLayout create_set_layout;
+        b"vkDestroyDescriptorSetLayout" PFN_vkDestroyDescriptorSetLayout destroy_set_layout;
+        b"vkCreateDescriptorPool" PFN_vkCreateDescriptorPool create_descriptor_pool;
+        b"vkDestroyDescriptorPool" PFN_vkDestroyDescriptorPool destroy_descriptor_pool;
+        b"vkAllocateDescriptorSets" PFN_vkAllocateDescriptorSets allocate_sets;
+        b"vkUpdateDescriptorSets" PFN_vkUpdateDescriptorSets update_sets;
         b"vkCreateImageView" PFN_vkCreateImageView create_image_view;
         b"vkDestroyImageView" PFN_vkDestroyImageView destroy_image_view;
         b"vkCreateRenderPass" PFN_vkCreateRenderPass create_render_pass;
@@ -1268,6 +1562,17 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCmdDraw" PFN_vkCmdDraw cmd_draw;
         b"vkCmdClearAttachments" PFN_vkCmdClearAttachments cmd_clear_attachments;
         b"vkCmdPipelineBarrier" PFN_vkCmdPipelineBarrier cmd_pipeline_barrier;
+        b"vkCmdBeginRendering" PFN_vkCmdBeginRendering cmd_begin_rendering;
+        b"vkCmdEndRendering" PFN_vkCmdEndRendering cmd_end_rendering;
+        b"vkCmdSetViewport" PFN_vkCmdSetViewport cmd_set_viewport;
+        b"vkCmdSetScissor" PFN_vkCmdSetScissor cmd_set_scissor;
+        b"vkCmdBindVertexBuffers" PFN_vkCmdBindVertexBuffers cmd_bind_vertex_buffers;
+        b"vkCmdBindIndexBuffer" PFN_vkCmdBindIndexBuffer cmd_bind_index_buffer;
+        b"vkCmdBindDescriptorSets" PFN_vkCmdBindDescriptorSets cmd_bind_descriptor_sets;
+        b"vkCmdDrawIndexed" PFN_vkCmdDrawIndexed cmd_draw_indexed;
+        b"vkCmdCopyBuffer" PFN_vkCmdCopyBuffer cmd_copy_buffer;
+        b"vkCmdCopyBufferToImage" PFN_vkCmdCopyBufferToImage cmd_copy_buffer_to_image;
+        b"vkCmdBlitImage" PFN_vkCmdBlitImage cmd_blit_image;
         b"vkCmdCopyImageToBuffer" PFN_vkCmdCopyImageToBuffer cmd_copy_image_to_buffer;
     }
 }
