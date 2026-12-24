@@ -394,36 +394,42 @@ RADV release, CTS, PPSA99014 e jogos ficaram fora desta validação.
 
 ## 2026-12-23 — Contador de FPS na tela
 
-A revisão `15d0fa52d8a695d11be0fd891df21bec45c7c263` mostra o
+A revisão `1d463a0cfdfa36a28faa61a6cb7730123e9fde31` mostra o
 [contador](FPS_COUNTER.md) nos títulos de apresentação. SDK v1.7.1, Mesa
 1ba9874f e PS5 no firmware 13.60. Os drivers não mudaram.
 
 | Título e driver | Modo | Média de FPS | Pior janela | Painel final |
 | --- | --- | ---: | ---: | --- |
-| PPSA99044 ps5vk | 4K, 600 quadros | 60,051 | 59,935 | 60 FPS |
-| PPSA99042 RADV debug | 1080p, 600 quadros | 60,133 | 59,937 | 60 FPS |
-| PPSA99044 ps5vk | 4K, carga combinada | 59,980 | 59,263 | 60 FPS, GPU 12.4 MS |
-| PPSA99042 RADV debug | 1080p, carga combinada | 59,957 | 59,936 | 60 FPS, GPU 3.2 MS |
-| PPSA99044 ps5vk | 4K, rodada adaptativa | 21,339 | 19,741 | 20 FPS, GPU 46.5 MS |
-| PPSA99042 RADV debug | 1080p, rodada adaptativa | 22,814 | 19,766 | 20 FPS, GPU 47.4 MS |
+| PPSA99044 ps5vk | 4K, 600 quadros | 60,065 | 59,934 | 60 FPS |
+| PPSA99042 RADV debug | 1080p, 600 quadros | 60,074 | 59,934 | 60 FPS |
+| PPSA99044 ps5vk | 4K, carga combinada | 59,968 | 58,976 | 60 FPS, GPU 12.4 MS |
+| PPSA99042 RADV debug | 1080p, carga combinada | 59,962 | 59,937 | 60 FPS, GPU 3.1 MS |
+| PPSA99044 ps5vk | 4K, rodada adaptativa | 21,373 | 20,080 | 20 FPS, GPU 46.5 MS |
+| PPSA99042 RADV debug | 1080p, rodada adaptativa | 22,871 | 19,966 | 20 FPS, GPU 47.2 MS |
 
 Os 12 painéis lidos de volta da GPU coincidiram em todos os pixels. Cada
 bateria de carga completou 3.000 quadros e 9.000 verificações. Uma média pouco
 acima de 59,94 ocorre porque as primeiras apresentações de uma fila vazia
 retornam antes do ritmo da TV. A leitura não substitui a observação da imagem.
 
-Contra a [bateria anterior](GRAPHICS_RESULTS.csv), a mediana de GPU da carga
-combinada fixa variou +0,0% no ps5vk e -0,3% no RADV. Em cargas abaixo de
-0,3 ms houve diferenças de até 8%. A gravação dos comandos ganhou de 15 a
-25 µs por quadro no ps5vk e de 23 a 80 µs no RADV. A comparação também
-inclui a troca do SDK para a v1.7.1.
+Contra a [bateria anterior](GRAPHICS_RESULTS.csv), a mediana de GPU da rodada
+combinada fixa variou +0,0% no ps5vk e -0,4% no RADV. Nas cargas a partir de
+0,3 ms, a maior diferença foi de 0,6% no ps5vk e 3,7% no RADV. Abaixo disso,
+chegou a 10%. A gravação dos comandos ganhou de 16 a 25 µs por quadro no
+ps5vk e de 22 a 77 µs no RADV. A comparação também inclui a troca do SDK
+para a v1.7.1.
+
+A primeira versão, 15d0fa5, copiava o painel no quadro 599. No ps5vk, esse
+quadro levava de 14,5 a 15,6 ms contra a mediana de 12,6 ms dos vizinhos na
+carga combinada e definiu o máximo de uma rodada. A versão final faz a cópia
+em um quadro extra, fora da medição, e o quadro 599 voltou à faixa dos vizinhos.
 
 No host, dez rodadas de regressão, a sequência de carga em lavapipe e a camada
 de validação do Vulkan terminaram sem erros.
 
 | Título | Modo | SHA-256 do executável | SHA-256 do log |
 | --- | --- | --- | --- |
-| PPSA99044 | comum | `74d1975410f46ba6e61e052bfcf6ad9a8b64fe1496ad5574ca34c436c9bc6bf3` | `5b426e7dfb01b1a52bdde57115b44c1249af34b3564f7655aa7a0c1c4af8bcf2` |
-| PPSA99042 | comum | `22657ccacf785d418a5bc602707246d56727c40a3f13f669ba996b64c4ec7a89` | `d6efede9d94b2d87009ae8ce192fa63524c28974247e9b1f5143e4c16ba89184` |
-| PPSA99044 | carga | `76fbee2a71fafc5f60cc19131b73e7ab75a5f65d656f47271373a314b4fa6d20` | `63073650f041e71bf450fd7d6e10dd5ec080f76790beeafac8399e95dbf87154` |
-| PPSA99042 | carga | `4f2b844e2dff235492a7b53610a337ffe909ab481f2f4dde479405e4411bb5b6` | `b72e44433a4a3a4abb9610554eb3b8bd4113c81d8d2f78a3c640a46eee5e6de0` |
+| PPSA99044 | comum | `931e5ca653fbc368dbe80f142544d238eec4ecd2c2c93afa0eeb315a4d5ee885` | `7413be7c3cf3f4059cb473c066b854e57f124712445db19d516294fa0f047fbb` |
+| PPSA99042 | comum | `3592827457a9120fb6f3c747dd6473cdbadae1b1facd4807a2bdf7508337964f` | `1f54a5011e72ad89cbe57ab820fe70c4602e7ff63e347603033cc09715acad92` |
+| PPSA99044 | carga | `a1d91860b9f9bd1af163962ab67b05d46daca819cb41c2da2e2f8ef72cff35d3` | `e30f6156e37c379edf50b8b8dd6b0b43e83b2a9e808d4f013c5a307ce7526ddd` |
+| PPSA99042 | carga | `698ff4cdc6c5f0c487b16ec8b18393ef000b22fea30637247925a0afdf52018a` | `132a74a3b2290d78bc09ebf628f6ee6237dc75326c9caa17c869dcc10456a489` |
