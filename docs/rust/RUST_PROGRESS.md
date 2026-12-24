@@ -391,3 +391,39 @@ de `build-all-titles.sh`. O `make lint` local com clang-format 19 acusou
 
 Mesa 1c38fdd3, o pin padrão de `build-radv.sh`, foi somente compilado em debug.
 RADV release, CTS, PPSA99014 e jogos ficaram fora desta validação.
+
+## 2026-12-23 — Contador de FPS na tela
+
+A revisão `15d0fa52d8a695d11be0fd891df21bec45c7c263` mostra o
+[contador](FPS_COUNTER.md) nos títulos de apresentação. SDK v1.7.1, Mesa
+1ba9874f e PS5 no firmware 13.60. Os drivers não mudaram.
+
+| Título e driver | Modo | Média de FPS | Pior janela | Painel final |
+| --- | --- | ---: | ---: | --- |
+| PPSA99044 ps5vk | 4K, 600 quadros | 60,051 | 59,935 | 60 FPS |
+| PPSA99042 RADV debug | 1080p, 600 quadros | 60,133 | 59,937 | 60 FPS |
+| PPSA99044 ps5vk | 4K, carga combinada | 59,980 | 59,263 | 60 FPS, GPU 12.4 MS |
+| PPSA99042 RADV debug | 1080p, carga combinada | 59,957 | 59,936 | 60 FPS, GPU 3.2 MS |
+| PPSA99044 ps5vk | 4K, rodada adaptativa | 21,339 | 19,741 | 20 FPS, GPU 46.5 MS |
+| PPSA99042 RADV debug | 1080p, rodada adaptativa | 22,814 | 19,766 | 20 FPS, GPU 47.4 MS |
+
+Os 12 painéis lidos de volta da GPU coincidiram em todos os pixels. Cada
+bateria de carga completou 3.000 quadros e 9.000 verificações. Uma média pouco
+acima de 59,94 ocorre porque as primeiras apresentações de uma fila vazia
+retornam antes do ritmo da TV. A leitura não substitui a observação da imagem.
+
+Contra a [bateria anterior](GRAPHICS_RESULTS.csv), a mediana de GPU da carga
+combinada fixa variou +0,0% no ps5vk e -0,3% no RADV. Em cargas abaixo de
+0,3 ms houve diferenças de até 8%. A gravação dos comandos ganhou de 15 a
+25 µs por quadro no ps5vk e de 23 a 80 µs no RADV. A comparação também
+inclui a troca do SDK para a v1.7.1.
+
+No host, dez rodadas de regressão, a sequência de carga em lavapipe e a camada
+de validação do Vulkan terminaram sem erros.
+
+| Título | Modo | SHA-256 do executável | SHA-256 do log |
+| --- | --- | --- | --- |
+| PPSA99044 | comum | `74d1975410f46ba6e61e052bfcf6ad9a8b64fe1496ad5574ca34c436c9bc6bf3` | `5b426e7dfb01b1a52bdde57115b44c1249af34b3564f7655aa7a0c1c4af8bcf2` |
+| PPSA99042 | comum | `22657ccacf785d418a5bc602707246d56727c40a3f13f669ba996b64c4ec7a89` | `d6efede9d94b2d87009ae8ce192fa63524c28974247e9b1f5143e4c16ba89184` |
+| PPSA99044 | carga | `76fbee2a71fafc5f60cc19131b73e7ab75a5f65d656f47271373a314b4fa6d20` | `63073650f041e71bf450fd7d6e10dd5ec080f76790beeafac8399e95dbf87154` |
+| PPSA99042 | carga | `4f2b844e2dff235492a7b53610a337ffe909ab481f2f4dde479405e4411bb5b6` | `b72e44433a4a3a4abb9610554eb3b8bd4113c81d8d2f78a3c640a46eee5e6de0` |
