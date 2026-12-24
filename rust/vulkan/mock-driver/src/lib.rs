@@ -363,6 +363,7 @@ destructors! {
     destroy_pipeline_layout PipelineLayout;
     destroy_image Image;
     destroy_sampler Sampler;
+    destroy_structure AccelerationStructureKHR;
     destroy_set_layout DescriptorSetLayout;
     destroy_descriptor_pool DescriptorPool;
     destroy_query_pool QueryPool;
@@ -411,7 +412,22 @@ unsafe extern "system" fn enumerate_device_extensions(
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkEnumerateDeviceExtensionProperties");
-        unsafe { list(&extensions(s, &[ash::khr::swapchain::NAME]), count, out) }
+        unsafe {
+            list(
+                &extensions(
+                    s,
+                    &[
+                        ash::khr::swapchain::NAME,
+                        ash::khr::deferred_host_operations::NAME,
+                        ash::khr::acceleration_structure::NAME,
+                        ash::khr::ray_query::NAME,
+                        ash::ext::mesh_shader::NAME,
+                    ],
+                ),
+                count,
+                out,
+            )
+        }
     })
 }
 
@@ -459,6 +475,9 @@ unsafe extern "system" fn physical_properties(
         *to = *from as c_char;
     }
     properties.limits.timestamp_period = 10.0;
+    let samples = vk::SampleCountFlags::TYPE_1 | vk::SampleCountFlags::TYPE_4;
+    properties.limits.framebuffer_color_sample_counts = samples;
+    properties.limits.framebuffer_depth_sample_counts = samples;
     unsafe { *out = properties };
 }
 
@@ -837,6 +856,123 @@ unsafe extern "system" fn create_graphics_pipelines(
     })
 }
 
+unsafe extern "system" fn create_compute_pipelines(
+    device: vk::Device,
+    _: vk::PipelineCache,
+    _: u32,
+    info: *const vk::ComputePipelineCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Pipeline,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateComputePipelines");
+        let info = unsafe { &*info };
+        s.check("pipeline", info.stage.module.as_raw(), "ShaderModule");
+        let pipeline = s.create("Pipeline", &[device.as_raw(), info.layout.as_raw()]);
+        unsafe { *out = vk::Pipeline::from_raw(pipeline) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn buffer_address(
+    _: vk::Device,
+    info: *const vk::BufferDeviceAddressInfo<'_>,
+) -> vk::DeviceAddress {
+    let buffer = unsafe { (*info).buffer }.as_raw();
+    with(|s| s.check("address", buffer, "Buffer"));
+    buffer
+}
+
+unsafe extern "system" fn structure_sizes(
+    _: vk::Device,
+    _: vk::AccelerationStructureBuildTypeKHR,
+    _: *const vk::AccelerationStructureBuildGeometryInfoKHR<'_>,
+    _: *const u32,
+    out: *mut vk::AccelerationStructureBuildSizesInfoKHR<'_>,
+) {
+    unsafe {
+        (*out).acceleration_structure_size = 512;
+        (*out).build_scratch_size = 256;
+    }
+}
+
+unsafe extern "system" fn create_structure(
+    device: vk::Device,
+    info: *const vk::AccelerationStructureCreateInfoKHR<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::AccelerationStructureKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateAccelerationStructureKHR");
+        let storage = unsafe { (*info).buffer }.as_raw();
+        let structure = s.create("AccelerationStructureKHR", &[device.as_raw(), storage]);
+        unsafe { *out = vk::AccelerationStructureKHR::from_raw(structure) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn structure_address(
+    _: vk::Device,
+    info: *const vk::AccelerationStructureDeviceAddressInfoKHR<'_>,
+) -> vk::DeviceAddress {
+    let structure = unsafe { (*info).acceleration_structure }.as_raw();
+    with(|s| s.check("address", structure, "AccelerationStructureKHR"));
+    structure
+}
+
+unsafe extern "system" fn cmd_build_structures(
+    _: vk::CommandBuffer,
+    count: u32,
+    infos: *const vk::AccelerationStructureBuildGeometryInfoKHR<'_>,
+    _: *const *const vk::AccelerationStructureBuildRangeInfoKHR,
+) {
+    with(|s| {
+        for info in unsafe { std::slice::from_raw_parts(infos, count as usize) } {
+            let target = info.dst_acceleration_structure.as_raw();
+            s.check("build", target, "AccelerationStructureKHR");
+            s.used.push(target);
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_draw_mesh_tasks(_: vk::CommandBuffer, _: u32, _: u32, _: u32) {}
+
+unsafe extern "system" fn cmd_dispatch(_: vk::CommandBuffer, _: u32, _: u32, _: u32) {}
+
+unsafe extern "system" fn cmd_draw_indexed_indirect(
+    _: vk::CommandBuffer,
+    buffer: vk::Buffer,
+    offset: u64,
+    count: u32,
+    stride: u32,
+) {
+    with(|s| {
+        s.check("indirect draw", buffer.as_raw(), "Buffer");
+        s.used.push(buffer.as_raw());
+        let end = offset + u64::from(count) * u64::from(stride);
+        if s.sizes.get(&buffer.as_raw()).is_none_or(|size| end > *size) {
+            s.problem("indirect draw outside the buffer".into());
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_copy_image(
+    _: vk::CommandBuffer,
+    from: vk::Image,
+    _: vk::ImageLayout,
+    to: vk::Image,
+    _: vk::ImageLayout,
+    _: u32,
+    _: *const vk::ImageCopy,
+) {
+    with(|s| {
+        for image in [from.as_raw(), to.as_raw()] {
+            s.check("copy", image, "Image");
+            s.used.push(image);
+        }
+    });
+}
+
 unsafe extern "system" fn create_buffer(
     device: vk::Device,
     info: *const vk::BufferCreateInfo<'_>,
@@ -924,10 +1060,29 @@ unsafe extern "system" fn update_sets(
             s.check("set", buffer.buffer.as_raw(), "Buffer");
             used.push(buffer.buffer.as_raw());
         }
-        if let Some(image) = unsafe { write.p_image_info.as_ref() } {
-            s.check("set", image.image_view.as_raw(), "ImageView");
-            s.check("set", image.sampler.as_raw(), "Sampler");
-            used.extend([image.image_view.as_raw(), image.sampler.as_raw()]);
+        let images = match write.p_image_info.is_null() {
+            true => &[],
+            false => unsafe {
+                std::slice::from_raw_parts(write.p_image_info, write.descriptor_count as usize)
+            },
+        };
+        for image in images {
+            if write.descriptor_type != vk::DescriptorType::SAMPLER {
+                s.check("set", image.image_view.as_raw(), "ImageView");
+                used.push(image.image_view.as_raw());
+            }
+            if write.descriptor_type != vk::DescriptorType::SAMPLED_IMAGE {
+                s.check("set", image.sampler.as_raw(), "Sampler");
+                used.push(image.sampler.as_raw());
+            }
+        }
+        if write.descriptor_type == vk::DescriptorType::ACCELERATION_STRUCTURE_KHR {
+            let scenes = write
+                .p_next
+                .cast::<vk::WriteDescriptorSetAccelerationStructureKHR<'_>>();
+            let scene = unsafe { *(*scenes).p_acceleration_structures }.as_raw();
+            s.check("set", scene, "AccelerationStructureKHR");
+            used.push(scene);
         }
         let pool = write.dst_set.as_raw() - 1;
         if let Some(object) = s.objects.get_mut(&pool) {
@@ -943,11 +1098,36 @@ unsafe extern "system" fn features(
     unsafe {
         (*out).features.sampler_anisotropy = vk::TRUE;
         (*out).features.fill_mode_non_solid = vk::TRUE;
+        (*out).features.multi_draw_indirect = vk::TRUE;
+        (*out).features.draw_indirect_first_instance = vk::TRUE;
+        (*out).features.sample_rate_shading = vk::TRUE;
+        (*out).features.large_points = vk::TRUE;
         let mut next = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
         while let Some(item) = next.as_mut() {
             if item.s_type == vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES {
                 let features = next.cast::<vk::PhysicalDeviceVulkan13Features<'_>>();
                 (*features).dynamic_rendering = vk::TRUE;
+            }
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_2_FEATURES {
+                let features = next.cast::<vk::PhysicalDeviceVulkan12Features<'_>>();
+                (*features).buffer_device_address = vk::TRUE;
+                (*features).runtime_descriptor_array = vk::TRUE;
+                (*features).shader_sampled_image_array_non_uniform_indexing = vk::TRUE;
+            }
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
+            {
+                let features =
+                    next.cast::<vk::PhysicalDeviceAccelerationStructureFeaturesKHR<'_>>();
+                (*features).acceleration_structure = vk::TRUE;
+            }
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR {
+                let features = next.cast::<vk::PhysicalDeviceRayQueryFeaturesKHR<'_>>();
+                (*features).ray_query = vk::TRUE;
+            }
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT {
+                let features = next.cast::<vk::PhysicalDeviceMeshShaderFeaturesEXT<'_>>();
+                (*features).mesh_shader = vk::TRUE;
+                (*features).task_shader = vk::TRUE;
             }
             next = item.p_next;
         }
@@ -975,7 +1155,8 @@ unsafe extern "system" fn cmd_begin_rendering(
         let views = (0..info.color_attachment_count as usize)
             .map(|i| unsafe { &*info.p_color_attachments.add(i) })
             .chain(unsafe { info.p_depth_attachment.as_ref() })
-            .map(|a| a.image_view.as_raw());
+            .flat_map(|a| [a.image_view.as_raw(), a.resolve_image_view.as_raw()])
+            .filter(|view| *view != 0);
         for view in views.collect::<Vec<_>>() {
             s.check("rendering", view, "ImageView");
             s.used.push(view);
@@ -1549,6 +1730,17 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCreatePipelineLayout" PFN_vkCreatePipelineLayout create_pipeline_layout;
         b"vkDestroyPipelineLayout" PFN_vkDestroyPipelineLayout destroy_pipeline_layout;
         b"vkCreateGraphicsPipelines" PFN_vkCreateGraphicsPipelines create_graphics_pipelines;
+        b"vkCreateComputePipelines" PFN_vkCreateComputePipelines create_compute_pipelines;
+        b"vkGetBufferDeviceAddress" PFN_vkGetBufferDeviceAddress buffer_address;
+        b"vkCreateAccelerationStructureKHR" PFN_vkCreateAccelerationStructureKHR create_structure;
+        b"vkDestroyAccelerationStructureKHR" PFN_vkDestroyAccelerationStructureKHR destroy_structure;
+        b"vkGetAccelerationStructureBuildSizesKHR" PFN_vkGetAccelerationStructureBuildSizesKHR structure_sizes;
+        b"vkGetAccelerationStructureDeviceAddressKHR" PFN_vkGetAccelerationStructureDeviceAddressKHR structure_address;
+        b"vkCmdBuildAccelerationStructuresKHR" PFN_vkCmdBuildAccelerationStructuresKHR cmd_build_structures;
+        b"vkCmdDrawMeshTasksEXT" PFN_vkCmdDrawMeshTasksEXT cmd_draw_mesh_tasks;
+        b"vkCmdDispatch" PFN_vkCmdDispatch cmd_dispatch;
+        b"vkCmdDrawIndexedIndirect" PFN_vkCmdDrawIndexedIndirect cmd_draw_indexed_indirect;
+        b"vkCmdCopyImage" PFN_vkCmdCopyImage cmd_copy_image;
         b"vkDestroyPipeline" PFN_vkDestroyPipeline destroy_pipeline;
         b"vkCreateQueryPool" PFN_vkCreateQueryPool create_query_pool;
         b"vkDestroyQueryPool" PFN_vkDestroyQueryPool destroy_query_pool;

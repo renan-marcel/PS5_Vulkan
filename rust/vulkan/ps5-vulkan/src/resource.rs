@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Memory, images, samplers and descriptors for textured, lit scenes.
 use crate::{
-    Device, Error, Result,
+    AccelerationStructure, Device, Error, Result,
     device::{DeviceInner, same},
     error::Named,
     frame::Keep,
@@ -43,6 +43,7 @@ unsafe fn allocate(
     device: &DeviceInner,
     needs: vk::MemoryRequirements,
     place: Place,
+    address: bool,
 ) -> Result<vk::DeviceMemory> {
     let types = match place {
         Place::Host => needs.memory_type_bits & device.host_types,
@@ -58,6 +59,13 @@ unsafe fn allocate(
     let info = vk::MemoryAllocateInfo::default()
         .allocation_size(needs.size)
         .memory_type_index(types.trailing_zeros());
+    let mut flags =
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let info = if address {
+        info.push_next(&mut flags)
+    } else {
+        info
+    };
     unsafe { device.raw.allocate_memory(&info, None) }.named("vkAllocateMemory")
 }
 
@@ -66,6 +74,7 @@ struct BufferInner {
     memory: vk::DeviceMemory,
     mapped: *mut u8,
     size: usize,
+    usage: vk::BufferUsageFlags,
     device: Rc<DeviceInner>,
 }
 
@@ -97,6 +106,10 @@ impl Buffer {
         if size == 0 || usage.is_empty() {
             return Err(Error::Unsupported("empty buffer"));
         }
+        let address = usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS);
+        if address && device.0.acceleration.is_none() {
+            return Err(Error::Unsupported("buffer address"));
+        }
         let api = &device.0.raw;
         let info = vk::BufferCreateInfo::default()
             .size(size as u64)
@@ -108,10 +121,11 @@ impl Buffer {
             memory: vk::DeviceMemory::null(),
             mapped: core::ptr::null_mut(),
             size,
+            usage,
             device: device.0.clone(),
         };
         let needs = unsafe { api.get_buffer_memory_requirements(raw) };
-        inner.memory = unsafe { allocate(&device.0, needs, place) }?;
+        inner.memory = unsafe { allocate(&device.0, needs, place, address) }?;
         unsafe { api.bind_buffer_memory(raw, inner.memory, 0) }.named("vkBindBufferMemory")?;
         if place == Place::Host {
             let flags = vk::MemoryMapFlags::empty();
@@ -160,9 +174,20 @@ impl Buffer {
     pub fn size(&self) -> usize {
         self.0.size
     }
+
+    /// Where the GPU finds the buffer. It must have been created with
+    /// `SHADER_DEVICE_ADDRESS`, on a device for acceleration structures.
+    pub fn address(&self) -> Result<vk::DeviceAddress> {
+        let wanted = vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+        if !self.0.usage.contains(wanted) {
+            return Err(Error::Unsupported("buffer address"));
+        }
+        let info = vk::BufferDeviceAddressInfo::default().buffer(self.0.raw);
+        Ok(unsafe { self.0.device.raw.get_buffer_device_address(&info) })
+    }
 }
 
-/// What an [`Image`] is made of. It has one sample.
+/// What an [`Image`] is made of.
 #[derive(Clone, Copy)]
 pub struct ImageInfo {
     /// Pixel format.
@@ -171,6 +196,8 @@ pub struct ImageInfo {
     pub extent: vk::Extent2D,
     /// Levels of detail.
     pub levels: u32,
+    /// Samples per pixel.
+    pub samples: vk::SampleCountFlags,
     /// How commands use it.
     pub usage: vk::ImageUsageFlags,
     /// What its view shows.
@@ -200,13 +227,18 @@ impl Drop for ImageInner {
     }
 }
 
-/// A 2D image or a cube, with its own memory and a view of all of it.
+/// A 2D image, an array of them or a cube, with its own memory and a view of all of it.
 pub struct Image(Rc<ImageInner>);
 
 impl Image {
     /// Create a 2D image. Its contents and layout are undefined.
     pub fn new(device: &Device, info: &ImageInfo) -> Result<Self> {
-        Self::create(device, info, 1)
+        Self::create(device, info, 1, vk::ImageViewType::TYPE_2D)
+    }
+
+    /// Create an array of 2D images.
+    pub fn array(device: &Device, info: &ImageInfo, layers: u32) -> Result<Self> {
+        Self::create(device, info, layers, vk::ImageViewType::TYPE_2D_ARRAY)
     }
 
     /// Create a cube of six square layers, in the order +X, -X, +Y, -Y, +Z, -Z.
@@ -214,24 +246,26 @@ impl Image {
         if info.extent.width != info.extent.height {
             return Err(Error::Unsupported("cube size"));
         }
-        Self::create(device, info, 6)
+        Self::create(device, info, 6, vk::ImageViewType::CUBE)
     }
 
-    fn create(device: &Device, info: &ImageInfo, layers: u32) -> Result<Self> {
+    fn create(
+        device: &Device,
+        info: &ImageInfo,
+        layers: u32,
+        kind: vk::ImageViewType,
+    ) -> Result<Self> {
         let vk::Extent2D { width, height } = info.extent;
-        if width == 0 || height == 0 || info.levels == 0 {
+        if width == 0 || height == 0 || info.levels == 0 || layers == 0 {
             return Err(Error::Unsupported("empty image"));
         }
         if info.levels > levels(info.extent) {
             return Err(Error::Unsupported("image levels"));
         }
         let api = &device.0.raw;
-        let (flags, kind) = match layers {
-            6 => (
-                vk::ImageCreateFlags::CUBE_COMPATIBLE,
-                vk::ImageViewType::CUBE,
-            ),
-            _ => (vk::ImageCreateFlags::empty(), vk::ImageViewType::TYPE_2D),
+        let flags = match kind {
+            vk::ImageViewType::CUBE => vk::ImageCreateFlags::CUBE_COMPATIBLE,
+            _ => vk::ImageCreateFlags::empty(),
         };
         let create = vk::ImageCreateInfo::default()
             .flags(flags)
@@ -240,7 +274,7 @@ impl Image {
             .extent(info.extent.into())
             .mip_levels(info.levels)
             .array_layers(layers)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(info.samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(info.usage);
         let raw = unsafe { api.create_image(&create, None) }.named("vkCreateImage")?;
@@ -254,7 +288,7 @@ impl Image {
             device: device.0.clone(),
         };
         let needs = unsafe { api.get_image_memory_requirements(raw) };
-        inner.memory = unsafe { allocate(&device.0, needs, Place::Device) }?;
+        inner.memory = unsafe { allocate(&device.0, needs, Place::Device, false) }?;
         unsafe { api.bind_image_memory(raw, inner.memory, 0) }.named("vkBindImageMemory")?;
         let view = vk::ImageViewCreateInfo::default()
             .image(raw)
@@ -337,8 +371,22 @@ pub struct Slot {
     pub binding: u32,
     /// Kind of resource.
     pub kind: vk::DescriptorType,
+    /// Length of the shader's array, or 1.
+    pub count: u32,
     /// Stages that read it.
     pub stages: vk::ShaderStageFlags,
+}
+
+impl Slot {
+    /// A binding with one resource.
+    pub const fn new(binding: u32, kind: vk::DescriptorType, stages: vk::ShaderStageFlags) -> Self {
+        Self {
+            binding,
+            kind,
+            count: 1,
+            stages,
+        }
+    }
 }
 
 struct SetLayoutInner {
@@ -358,13 +406,16 @@ impl Drop for SetLayoutInner {
 pub struct DescriptorLayout(Rc<SetLayoutInner>);
 
 impl DescriptorLayout {
-    /// Create a layout with one resource per slot.
+    /// Create a layout.
     pub fn new(device: &Device, slots: &[Slot]) -> Result<Self> {
         let repeated = |(i, slot): (usize, &Slot)| {
             let before = &slots[..i];
             before.iter().any(|other| other.binding == slot.binding)
         };
-        if slots.is_empty() || slots.iter().enumerate().any(repeated) {
+        if slots.is_empty()
+            || slots.iter().any(|slot| slot.count == 0)
+            || slots.iter().enumerate().any(repeated)
+        {
             return Err(Error::Unsupported("descriptor slots"));
         }
         let bindings: Vec<_> = slots
@@ -373,7 +424,7 @@ impl DescriptorLayout {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(slot.binding)
                     .descriptor_type(slot.kind)
-                    .descriptor_count(1)
+                    .descriptor_count(slot.count)
                     .stage_flags(slot.stages)
             })
             .collect();
@@ -388,7 +439,7 @@ impl DescriptorLayout {
     }
 }
 
-/// A resource for one slot.
+/// The resources for one slot.
 #[derive(Clone, Copy)]
 pub enum Binding<'a> {
     /// A whole uniform buffer.
@@ -397,6 +448,14 @@ pub enum Binding<'a> {
     Storage(&'a Buffer),
     /// An image in `SHADER_READ_ONLY_OPTIMAL`, with its sampler.
     Texture(&'a Image, &'a Sampler),
+    /// An array of images in `SHADER_READ_ONLY_OPTIMAL`, with their samplers.
+    Textures(&'a [(&'a Image, &'a Sampler)]),
+    /// An image in `SHADER_READ_ONLY_OPTIMAL` that shaders read with any sampler.
+    Image(&'a Image),
+    /// An array of samplers.
+    Samplers(&'a [&'a Sampler]),
+    /// Geometry for tracing rays.
+    Scene(&'a AccelerationStructure),
 }
 
 impl Binding<'_> {
@@ -404,7 +463,30 @@ impl Binding<'_> {
         match self {
             Self::Uniform(_) => vk::DescriptorType::UNIFORM_BUFFER,
             Self::Storage(_) => vk::DescriptorType::STORAGE_BUFFER,
-            Self::Texture(..) => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            Self::Texture(..) | Self::Textures(_) => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            Self::Image(_) => vk::DescriptorType::SAMPLED_IMAGE,
+            Self::Samplers(_) => vk::DescriptorType::SAMPLER,
+            Self::Scene(_) => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
+        }
+    }
+
+    fn fits(&self, slot: &Slot) -> bool {
+        let count = match self {
+            Self::Textures(list) => list.len(),
+            Self::Samplers(list) => list.len(),
+            _ => 1,
+        };
+        slot.kind == self.kind() && slot.count as usize == count
+    }
+
+    /// The images and samplers in it.
+    fn images(&self) -> Vec<(Option<&Image>, Option<&Sampler>)> {
+        match *self {
+            Self::Texture(image, sampler) => Vec::from([(Some(image), Some(sampler))]),
+            Self::Textures(list) => list.iter().map(|&(i, s)| (Some(i), Some(s))).collect(),
+            Self::Image(image) => Vec::from([(Some(image), None)]),
+            Self::Samplers(list) => list.iter().map(|&s| (None, Some(s))).collect(),
+            Self::Uniform(_) | Self::Storage(_) | Self::Scene(_) => Vec::new(),
         }
     }
 }
@@ -429,13 +511,11 @@ impl Drop for SetInner {
 pub struct DescriptorSet(Rc<SetInner>);
 
 impl DescriptorSet {
-    /// Create a set with one resource per slot, in the order of the slots.
+    /// Create a set with one [`Binding`] per slot, in the order of the slots.
     pub fn new(layout: &DescriptorLayout, bindings: &[Binding<'_>]) -> Result<Self> {
         let slots = &layout.0.slots;
         let device = &layout.0.device;
-        if slots.len() != bindings.len()
-            || slots.iter().zip(bindings).any(|(s, b)| s.kind != b.kind())
-        {
+        if slots.len() != bindings.len() || slots.iter().zip(bindings).any(|(s, b)| !b.fits(s)) {
             return Err(Error::Unsupported("descriptor kinds"));
         }
         let mut used = Vec::with_capacity(bindings.len() * 2);
@@ -445,10 +525,21 @@ impl DescriptorSet {
                     same(device, &buffer.0.device)?;
                     used.push(buffer.hold());
                 }
-                Binding::Texture(image, sampler) => {
-                    same(device, &image.0.device)?;
-                    same(device, &sampler.0.device)?;
-                    used.extend([image.hold(), sampler.hold()]);
+                Binding::Scene(scene) => {
+                    same(device, scene.device())?;
+                    used.push(scene.hold());
+                }
+                _ => {
+                    for (image, sampler) in binding.images() {
+                        if let Some(image) = image {
+                            same(device, &image.0.device)?;
+                            used.push(image.hold());
+                        }
+                        if let Some(sampler) = sampler {
+                            same(device, &sampler.0.device)?;
+                            used.push(sampler.hold());
+                        }
+                    }
                 }
             }
         }
@@ -458,7 +549,7 @@ impl DescriptorSet {
             .map(|slot| {
                 vk::DescriptorPoolSize::default()
                     .ty(slot.kind)
-                    .descriptor_count(1)
+                    .descriptor_count(slot.count)
             })
             .collect();
         let info = vk::DescriptorPoolCreateInfo::default()
@@ -491,11 +582,22 @@ impl DescriptorSet {
                         .range(vk::WHOLE_SIZE)];
                     unsafe { api.update_descriptor_sets(&[write.buffer_info(&info)], &[]) };
                 }
-                Binding::Texture(image, sampler) => {
-                    let info = [vk::DescriptorImageInfo::default()
-                        .image_view(image.view())
-                        .sampler(sampler.0.raw)
-                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                Binding::Scene(scene) => {
+                    let scenes = [scene.raw()];
+                    let mut info = vk::WriteDescriptorSetAccelerationStructureKHR::default()
+                        .acceleration_structures(&scenes);
+                    let write = write.descriptor_count(1).push_next(&mut info);
+                    unsafe { api.update_descriptor_sets(&[write], &[]) };
+                }
+                _ => {
+                    let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    let info: Vec<_> = (binding.images().into_iter())
+                        .map(|(image, sampler)| vk::DescriptorImageInfo {
+                            sampler: sampler.map_or(vk::Sampler::null(), |s| s.0.raw),
+                            image_view: image.map_or(vk::ImageView::null(), Image::view),
+                            image_layout: read,
+                        })
+                        .collect();
                     unsafe { api.update_descriptor_sets(&[write.image_info(&info)], &[]) };
                 }
             }

@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+mod acceleration;
 mod device;
 mod error;
 mod frame;
@@ -24,6 +25,7 @@ mod pipeline;
 mod resource;
 mod surface;
 
+pub use acceleration::AccelerationStructure;
 pub use ash::{self, vk};
 pub use device::Device;
 pub use error::{Error, Result};
@@ -124,6 +126,7 @@ pub mod required {
         c"vkCreatePipelineLayout",
         c"vkDestroyPipelineLayout",
         c"vkCreateGraphicsPipelines",
+        c"vkCreateComputePipelines",
         c"vkDestroyPipeline",
         c"vkCreateQueryPool",
         c"vkDestroyQueryPool",
@@ -138,5 +141,14 @@ pub mod required {
         c"vkCmdClearAttachments",
         c"vkCmdPipelineBarrier",
         c"vkCmdCopyImageToBuffer",
+    ];
+    /// Added by `VK_KHR_acceleration_structure`.
+    pub const ACCELERATION: &[&CStr] = &[
+        c"vkGetBufferDeviceAddress",
+        c"vkCreateAccelerationStructureKHR",
+        c"vkDestroyAccelerationStructureKHR",
+        c"vkGetAccelerationStructureBuildSizesKHR",
+        c"vkGetAccelerationStructureDeviceAddressKHR",
+        c"vkCmdBuildAccelerationStructuresKHR",
     ];
 }
