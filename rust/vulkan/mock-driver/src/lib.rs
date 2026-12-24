@@ -67,6 +67,8 @@ struct State {
     memory: BTreeMap<u64, Vec<u32>>,
     /// Memory that the CPU cannot map.
     local: Vec<u64>,
+    /// Sizes of the buffers.
+    sizes: BTreeMap<u64, u64>,
     bound: BTreeMap<u64, u64>,
     images: BTreeMap<u64, Vec<u64>>,
     views: BTreeMap<u64, u64>,
@@ -341,7 +343,6 @@ creators! {
     create_semaphore "vkCreateSemaphore" SemaphoreCreateInfo Semaphore;
     create_fence "vkCreateFence" FenceCreateInfo Fence;
     create_command_pool "vkCreateCommandPool" CommandPoolCreateInfo CommandPool;
-    create_buffer "vkCreateBuffer" BufferCreateInfo Buffer;
     create_render_pass "vkCreateRenderPass" RenderPassCreateInfo RenderPass;
     create_shader_module "vkCreateShaderModule" ShaderModuleCreateInfo ShaderModule;
     create_pipeline_layout "vkCreatePipelineLayout" PipelineLayoutCreateInfo PipelineLayout;
@@ -832,14 +833,29 @@ unsafe extern "system" fn create_graphics_pipelines(
     })
 }
 
+unsafe extern "system" fn create_buffer(
+    device: vk::Device,
+    info: *const vk::BufferCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Buffer,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateBuffer");
+        let buffer = s.create("Buffer", &[device.as_raw()]);
+        s.sizes.insert(buffer, unsafe { (*info).size });
+        unsafe { *out = vk::Buffer::from_raw(buffer) };
+        vk::Result::SUCCESS
+    })
+}
+
 unsafe extern "system" fn buffer_requirements(
     _: vk::Device,
-    _: vk::Buffer,
+    buffer: vk::Buffer,
     out: *mut vk::MemoryRequirements,
 ) {
-    // Larger than any copy of the tests.
+    let size = with(|s| s.sizes.get(&buffer.as_raw()).copied().unwrap_or(1));
     let needs = vk::MemoryRequirements {
-        size: 4 << 20,
+        size: size.next_multiple_of(256),
         alignment: 256,
         memory_type_bits: 3,
     };
