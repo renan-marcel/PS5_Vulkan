@@ -35,8 +35,8 @@ pub use pipeline::{
     Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage, Timestamps,
 };
 pub use resource::{
-    Binding, Buffer, DescriptorLayout, DescriptorSet, Held, Image, ImageInfo, Object,
-    PipelineLayout, Place, Role, Sampler, Slot, levels,
+    Binding, Buffer, DescriptorLayout, DescriptorSet, Held, Image, ImageInfo, ImagePart, Object,
+    PipelineLayout, Place, Role, Sampler, Slot, level_extent, levels,
 };
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
 
