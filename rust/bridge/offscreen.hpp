@@ -12,7 +12,7 @@ struct Offscreen
     uint32_t width() const { return extentWidth; }
     uint32_t height() const { return extentHeight; }
     static constexpr VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
-    static constexpr uint32_t bytes = 12;
+    uint32_t bytes = 12;
 #else
     uint32_t width() const
     {

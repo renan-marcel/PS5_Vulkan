@@ -105,6 +105,25 @@ class MonitorTests(unittest.TestCase):
                 recorder.snapshot(title, "1", (frames + tail).encode())
                 self.assertEqual(recorder.state["titles"][title]["presentation"], "OK")
 
+    def test_rust_present_fps(self):
+        frames = "".join(f"frame={i} op=6 image={i%3} result=0\n" for i in range(600))
+        fps = "fps pass=0 frames=600 average=59.940 worst=59.871\n"
+        total = "presentation verified=600 samples=1800 replacements=1 elapsed_ms=10000 rc=0\n"
+        panel = 'overlay pass=0 text="60 FPS" pixels=15444 match=1\n'
+        tail = "presentation cleanup complete\nend vkDestroyDevice\nend vkDestroyInstance\nresult=OK\n"
+        for data, status, value in ((frames + fps + total + panel + tail, "OK", (59.94, 59.871)),
+                                    (frames + fps + total + panel.replace("match=1", "match=0") + tail,
+                                     "unconfirmed", (59.94, 59.871)),
+                                    (frames + fps + total + tail, "unconfirmed", (59.94, 59.871)),
+                                    (frames + total + tail, "OK", None)):
+            with tempfile.TemporaryDirectory() as tmp:
+                recorder = Recorder(Path(tmp))
+                recorder.snapshot("PPSA99044", "1", data.encode())
+                report = recorder.state["titles"]["PPSA99044"]
+                self.assertEqual(report["presentation"], status)
+                self.assertEqual((report["fps_average"], report["fps_worst"]) if value else
+                                 report.get("fps_average"), value)
+
     def test_batch_progress(self):
         self.assertIn("PPSA99037", TITLES)
         self.assertEqual(report_filename("PPSA99037"), "vulkan-init.txt")

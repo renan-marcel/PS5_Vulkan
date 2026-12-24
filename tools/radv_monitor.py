@@ -129,11 +129,17 @@ class Recorder:
                 summary = re.search(r"^presentation verified=600 samples=1800 replacements=1 "
                                     r"elapsed_ms=(\d+) rc=0$", text, re.M)
                 elapsed = int(summary[1]) if summary else 0
+                # Titles built before the counter have neither line.
+                rate = re.search(r"^fps pass=0 frames=600 average=(\d+\.\d+) worst=(\d+\.\d+)$", text, re.M)
+                panel = re.search(r'^overlay pass=0 text="[^"]+" pixels=\d+ match=1$', text, re.M)
                 ok = (frames == [str(i) for i in range(600)] and 8000 <= elapsed <= 30000
+                      and bool(rate) == bool(panel)
                       and "presentation cleanup complete" in text.splitlines()
                       and "end vkDestroyDevice" in text.splitlines()
                       and "end vkDestroyInstance" in text.splitlines() and report["last_line"] == "result=OK")
                 report.update(frames=len(frames), elapsed_ms=elapsed, presentation="OK" if ok else "unconfirmed")
+                if rate:
+                    report.update(fps_average=float(rate[1]), fps_worst=float(rate[2]))
             report.update(snapshot=number, file=name, ftp_modified=modified, observed=now())
             self.state[stream][title] = report
             if stream == "titles":

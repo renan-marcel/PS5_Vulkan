@@ -37,6 +37,20 @@ def fixture(passes=4, spike=0, gpu=None):
     return "\n".join(lines)
 
 
+def with_fps(text):
+    """Add the counter report of each pass, as the title writes it."""
+    lines = []
+    lap = 0
+    for line in text.splitlines():
+        if line.startswith("presentation verified="):
+            lines.append(f"fps pass={lap} frames=600 average=59.950 worst=58.500")
+        lines.append(line)
+        if line.startswith("presentation verified="):
+            lines.append(f'overlay pass={lap} text="60 FPS|GPU 0.3 MS" pixels=43092 match=1')
+            lap += 1
+    return "\n".join(lines)
+
+
 class GraphicsTests(unittest.TestCase):
     def test_percentiles_and_endurance(self):
         data = summarize(fixture())
@@ -89,6 +103,24 @@ class GraphicsTests(unittest.TestCase):
             remote.transfer.side_effect = [b"in progress"]
             with self.assertRaises(TimeoutError):
                 collect_graphics(remote, out, "a" * 40, 0)
+
+    def test_fps_counter(self):
+        text = with_fps(fixture(5, gpu=5))
+        result = summarize(text)
+        self.assertEqual([(p["fps_average"], p["fps_worst"]) for p in result["passes"]],
+                         [(59.95, 58.5)] * 5)
+        self.assertNotIn("fps_average", summarize(fixture())["passes"][0])
+        line = "fps pass=1 frames=600 average=59.950 worst=58.500\n"
+        panel = 'overlay pass=1 text="60 FPS|GPU 0.3 MS" pixels=43092 match=1\n'
+        for old, new in [(line, ""), (panel, ""), (line, line * 2), ("pass=1 frames=600", "pass=2 frames=600"),
+                         ("frames=600 average", "frames=599 average"), ("worst=58.500", "worst=0.000"),
+                         # 599 intervals cannot take longer than the round.
+                         ("average=59.950", "average=59.000"),
+                         ("fps pass=0 frames=600 average=59.950 worst=58.500", "fps pass=0 unavailable"),
+                         ("match=1", "match=0"), ("pixels=43092", "pixels=0")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                self.assertIn(old, text)
+                summarize(text.replace(old, new, 1))
 
     def test_reject_partial_or_corrupt(self):
         text = fixture()
