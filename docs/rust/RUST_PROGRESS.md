@@ -391,3 +391,45 @@ de `build-all-titles.sh`. O `make lint` local com clang-format 19 acusou
 
 Mesa 1c38fdd3, o pin padrão de `build-radv.sh`, foi somente compilado em debug.
 RADV release, CTS, PPSA99014 e jogos ficaram fora desta validação.
+
+## 2026-12-23 — Contador de FPS na tela
+
+A revisão `1d463a0cfdfa36a28faa61a6cb7730123e9fde31` mostra o
+[contador](FPS_COUNTER.md) nos títulos de apresentação. SDK v1.7.1, Mesa
+1ba9874f e PS5 no firmware 13.60. Os drivers não mudaram.
+
+| Título e driver | Modo | Média de FPS | Pior janela | Painel final |
+| --- | --- | ---: | ---: | --- |
+| PPSA99044 ps5vk | 4K, 600 quadros | 60,065 | 59,934 | 60 FPS |
+| PPSA99042 RADV debug | 1080p, 600 quadros | 60,074 | 59,934 | 60 FPS |
+| PPSA99044 ps5vk | 4K, carga combinada | 59,968 | 58,976 | 60 FPS, GPU 12.4 MS |
+| PPSA99042 RADV debug | 1080p, carga combinada | 59,962 | 59,937 | 60 FPS, GPU 3.1 MS |
+| PPSA99044 ps5vk | 4K, rodada adaptativa | 21,373 | 20,080 | 20 FPS, GPU 46.5 MS |
+| PPSA99042 RADV debug | 1080p, rodada adaptativa | 22,871 | 19,966 | 20 FPS, GPU 47.2 MS |
+
+Os 12 painéis lidos de volta da GPU coincidiram em todos os pixels. Cada
+bateria de carga completou 3.000 quadros e 9.000 verificações. Uma média pouco
+acima de 59,94 ocorre porque as primeiras apresentações de uma fila vazia
+retornam antes do ritmo da TV. A leitura não substitui a observação da imagem.
+
+Contra a [bateria anterior](GRAPHICS_RESULTS.csv), a mediana de GPU da rodada
+combinada fixa variou +0,0% no ps5vk e -0,4% no RADV. Nas cargas a partir de
+0,3 ms, a maior diferença foi de 0,6% no ps5vk e 3,7% no RADV. Abaixo disso,
+chegou a 10%. A gravação dos comandos ganhou de 16 a 25 µs por quadro no
+ps5vk e de 22 a 77 µs no RADV. A comparação também inclui a troca do SDK
+para a v1.7.1.
+
+A primeira versão, 15d0fa5, copiava o painel no quadro 599. No ps5vk, esse
+quadro levava de 14,5 a 15,6 ms contra a mediana de 12,6 ms dos vizinhos na
+carga combinada e definiu o máximo de uma rodada. A versão final faz a cópia
+em um quadro extra, fora da medição, e o quadro 599 voltou à faixa dos vizinhos.
+
+No host, dez rodadas de regressão, a sequência de carga em lavapipe e a camada
+de validação do Vulkan terminaram sem erros.
+
+| Título | Modo | SHA-256 do executável | SHA-256 do log |
+| --- | --- | --- | --- |
+| PPSA99044 | comum | `931e5ca653fbc368dbe80f142544d238eec4ecd2c2c93afa0eeb315a4d5ee885` | `7413be7c3cf3f4059cb473c066b854e57f124712445db19d516294fa0f047fbb` |
+| PPSA99042 | comum | `3592827457a9120fb6f3c747dd6473cdbadae1b1facd4807a2bdf7508337964f` | `1f54a5011e72ad89cbe57ab820fe70c4602e7ff63e347603033cc09715acad92` |
+| PPSA99044 | carga | `a1d91860b9f9bd1af163962ab67b05d46daca819cb41c2da2e2f8ef72cff35d3` | `e30f6156e37c379edf50b8b8dd6b0b43e83b2a9e808d4f013c5a307ce7526ddd` |
+| PPSA99042 | carga | `698ff4cdc6c5f0c487b16ec8b18393ef000b22fea30637247925a0afdf52018a` | `132a74a3b2290d78bc09ebf628f6ee6237dc75326c9caa17c869dcc10456a489` |

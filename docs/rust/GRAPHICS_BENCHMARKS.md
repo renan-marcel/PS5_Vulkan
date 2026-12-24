@@ -88,6 +88,10 @@ python tools/rust_graphics.py vulkan-init.txt --csv graphics.csv > graphics.json
 
 - `fps` divide 600 pelo tempo da rodada em segundos, incluindo a recriação
   da swapchain, gravação do log e sincronização FIFO.
+- `fps_average` e `fps_worst` vêm do [contador](FPS_COUNTER.md) mostrado na
+  tela. O primeiro usa os 599 intervalos entre apresentações da rodada. O
+  segundo é a janela completa de 30 quadros mais lenta. Logs anteriores ao
+  contador não têm esses campos.
 - `median_ns`, `p95_ns`, `p99_ns` e `max_ns` descrevem a soma dos tempos
   de aquisição, gravação, submissão, apresentação, espera e verificação.
   O relógio monotônico mede intervalos na CPU.

@@ -59,6 +59,8 @@ def summarize(text):
     replacement_ns = 0
     replacements_verified = 0
     durations = []
+    rates = []
+    panels = 0
     loops = 32
     window = []
     hold = False
@@ -107,6 +109,17 @@ def summarize(text):
                     fr"frame={checked % 600} op=6 image=\d+ result=0", line):
                 raise ValueError(f"Failed verification at frame {checked}")
             checked += 1
+        elif line.startswith("fps "):
+            match = re.fullmatch(r"fps pass=(\d+) frames=600 average=(\d+\.\d+) worst=(\d+\.\d+)", line)
+            if (not match or int(match[1]) != len(rates) or len(rates) != len(durations)
+                    or checked != (len(rates) + 1) * 600 or not float(match[3]) > 0):
+                raise ValueError("Invalid frame rate")
+            rates.append((float(match[2]), float(match[3])))
+        elif line.startswith("overlay "):
+            match = re.fullmatch(r'overlay pass=(\d+) text="[^"]+" pixels=([1-9]\d*) match=1', line)
+            if not match or int(match[1]) != panels or panels + 1 != len(durations):
+                raise ValueError("Invalid counter panel")
+            panels += 1
         elif line.startswith("presentation verified="):
             number = len(durations) + 1
             match = re.fullmatch(fr"presentation verified={number * 600} samples={number * 1800} "
@@ -118,6 +131,11 @@ def summarize(text):
             elapsed = int(match[1])
             durations.append(dict(elapsed_ms=elapsed, fps=round(600000 / elapsed, 3),
                                   replacement_ns=replacement_ns))
+            if rates:
+                # The 599 intervals between presents fit inside the round.
+                if len(rates) != number or rates[-1][0] < 599000 / (elapsed + 1) - 0.001:
+                    raise ValueError("Frame rate and duration disagree")
+                durations[-1].update(fps_average=rates[-1][0], fps_worst=rates[-1][1])
             for (name, work), rows in groups.items():
                 values = sorted(sum(row) for row in rows)
                 n = len(values)
@@ -140,6 +158,8 @@ def summarize(text):
             gpu.clear()
     if frames != passes * 600 or len(durations) != passes or replaced != passes:
         raise ValueError("Incomplete graphics run")
+    if len(rates) not in (0, passes) or panels != len(rates):
+        raise ValueError("Incomplete frame rate report")
     result = dict(title=title, revision=revision, frames=frames, samples=frames * 3,
                   passes=durations, workloads=results)
     if clock:
