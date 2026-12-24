@@ -212,6 +212,7 @@ impl Drop for Shader<'_> {
 
 pub(crate) struct PipelineInner {
     pub raw: vk::Pipeline,
+    pub point: vk::PipelineBindPoint,
     pub layout: Rc<LayoutInner>,
     pub push_stages: vk::ShaderStageFlags,
 }
@@ -372,6 +373,7 @@ impl Pipeline {
                 .named("vkCreateGraphicsPipelines")?;
         Ok(Self(Rc::new(PipelineInner {
             raw: list[0],
+            point: vk::PipelineBindPoint::GRAPHICS,
             layout: layout.0.clone(),
             push_stages: vk::ShaderStageFlags::empty(),
         })))
@@ -403,6 +405,7 @@ impl Pipeline {
         .named("vkCreateComputePipelines")?;
         Ok(Self(Rc::new(PipelineInner {
             raw: list[0],
+            point: vk::PipelineBindPoint::COMPUTE,
             layout: layout.0.clone(),
             push_stages: vk::ShaderStageFlags::empty(),
         })))
