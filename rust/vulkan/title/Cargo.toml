@@ -1,0 +1,21 @@
+[package]
+name = "ps5vk-present-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "ps5vk_present_rust"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+present = { path = "../present" }
+ps5-vulkan = { path = "../ps5-vulkan" }
+# Brings the C ABI probe that every Rust title runs, and the panic handler.
+ps5vk-probe = { path = "../../probe" }
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[workspace]
+members = ["ps5-vulkan", "present", "title", "mock-driver"]
+resolver = "3"
+
+[workspace.dependencies]
+ash = { version = "=0.38.0", default-features = false }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+# The fault tests run the whole presentation thousands of times.
+[profile.test]
+opt-level = 2

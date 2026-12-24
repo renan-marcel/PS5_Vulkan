@@ -1,0 +1,15 @@
+[package]
+name = "ps5-vulkan"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+ash.workspace = true
+
+[dev-dependencies]
+mock-driver = { path = "../mock-driver" }
+
+[lints]
+workspace = true

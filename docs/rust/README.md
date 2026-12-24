@@ -5,6 +5,14 @@ um controle C++ usando o mesmo driver. Veja o [manifesto](RUST_1_0_0_MANIFEST.js
 para conferir revisões, hashes e tempos em nanossegundos. A versão 1.0.0
 identifica o consumidor. RADV anuncia Vulkan 1.4 e ps5vk anuncia 1.1.
 
+## Título somente em Rust
+
+Os modos `radv-present-rust`, `ps5vk-present-rust`, `radv-stress-rust` e
+`ps5vk-stress-rust` de `tools/rust-radv.sh` compilam o teste de apresentação com
+todas as chamadas Vulkan em Rust. O C++ do título só fornece log, relógio e
+ponto de entrada. Veja o [desenho e as regras de memória](RUST_ONLY_VULKAN.md)
+e os [resultados](RUST_PROGRESS.md#2026-12-24--vulkan-somente-em-rust).
+
 ## Benchmarks gráficos
 
 Veja a [bateria de carga](GRAPHICS_BENCHMARKS.md) para executar os testes

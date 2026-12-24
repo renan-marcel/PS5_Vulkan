@@ -229,7 +229,7 @@ def main():
     if title in PRESENTATION:
         if args.queue:
             parser.error("Presentation titles do not consume batch queues")
-        if not args.update and not (build / "reports/host-present/graphics.json").is_file():
+        if not args.update and not list(build.glob("reports/host-present*/graphics.json")):
             parser.error("Expected a validated stress build")
     root = build / "artifacts" / title
     param = "sce_sys/param.json"
