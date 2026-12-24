@@ -31,9 +31,12 @@ for i in {1..10}; do
     python3 -B -m unittest discover -s tests -p test_radv_monitor.py >"$run/logs/monitor.txt" 2>&1
     bash tools/rust-batch.sh "$run" "$host" "$rev" PPSA99040 >"$run/logs/batch.txt"
     bash tools/rust-present.sh "$run" "$host" "$rev" PPSA99035 >"$run/logs/present.txt"
+    CARGO_TARGET_DIR="$out/vulkan-target" bash tools/rust-vulkan.sh host "$run/vulkan" >"$run/logs/vulkan.txt" 2>&1
+    bash tools/rust-present.sh "$run" "$host" "$rev" PPSA99035 scene "$run/vulkan/libps5vk_present_rust.a" >"$run/logs/present-rust.txt"
     grep -Fx 'batch pass=256 fail=0 skip=0' "$run/logs/host-vulkan.txt"
     grep -Fx '384 readbacks match the Python reference' "$run/logs/host-readback.txt"
     grep -F 'presentation verified=600 samples=1800 replacements=1' "$run/logs/host-present.txt"
+    grep -F 'presentation verified=600 samples=1800 replacements=1' "$run/logs/host-present-rust.txt"
     if ((i > 1)); then
         cmp "$out/1/reports/host-batch/rust-cases.jsonl" "$run/reports/host-batch/rust-cases.jsonl"
     fi

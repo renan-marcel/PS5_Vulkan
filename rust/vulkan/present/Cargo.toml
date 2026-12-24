@@ -1,0 +1,18 @@
+[package]
+name = "present"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[lib]
+doctest = false
+
+[dependencies]
+ps5-vulkan = { path = "../ps5-vulkan" }
+
+[dev-dependencies]
+mock-driver = { path = "../mock-driver" }
+
+[lints]
+workspace = true

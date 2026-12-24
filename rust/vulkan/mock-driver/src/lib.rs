@@ -1,0 +1,1273 @@
+// Copyright (C) 2026 Mihawk-99
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A Vulkan driver for tests. It has no GPU.
+//!
+//! It records every object and complains about wrong destruction order, double
+//! destruction, leaks and objects destroyed while in use. Any call that can
+//! fail may be told to fail. The state belongs to the calling thread, so tests
+//! run in parallel.
+
+use ash::vk::{self, Handle};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::ffi::{CStr, c_char, c_void};
+
+/// Size of the display and of the headless surface used by the tests.
+pub const EXTENT: vk::Extent2D = vk::Extent2D {
+    width: 1920,
+    height: 1080,
+};
+
+/// How the driver behaves. Set it with [`reset`].
+#[derive(Clone, Default)]
+pub struct Plan {
+    /// Fail the call with this index, counted over the calls that can fail.
+    pub fail: Option<(usize, vk::Result)>,
+    /// Function reported as absent.
+    pub missing: Option<&'static CStr>,
+    /// Extension reported as absent.
+    pub without: Option<&'static CStr>,
+    /// The GPU never finishes.
+    pub hang: bool,
+    /// Every wait and fence query reports a lost device after this many submissions.
+    pub lost_after: Option<usize>,
+    /// Report a suboptimal swapchain on this acquisition, counted from zero.
+    pub suboptimal: Option<usize>,
+    /// Corrupt this pixel of the copies, counted from zero over all of them.
+    pub corrupt: Option<usize>,
+    /// Refresh rate of the only display mode, in millihertz. Zero means 60 Hz.
+    pub refresh: u32,
+}
+
+struct Object {
+    kind: &'static str,
+    parents: Vec<u64>,
+    busy: bool,
+}
+
+/// The drawing kept for each image: enough to answer copies.
+#[derive(Default)]
+struct Picture {
+    scene: [u32; 3],
+    fills: Vec<(vk::Rect2D, u32)>,
+}
+
+#[derive(Default)]
+struct State {
+    plan: Plan,
+    next: u64,
+    objects: BTreeMap<u64, Object>,
+    calls: Vec<&'static str>,
+    problems: Vec<String>,
+    destroyed: usize,
+    destroyed_at_failure: Option<usize>,
+    submissions: usize,
+    acquisitions: usize,
+    copied: usize,
+    memory: BTreeMap<u64, Vec<u32>>,
+    bound: BTreeMap<u64, u64>,
+    images: BTreeMap<u64, Vec<u64>>,
+    views: BTreeMap<u64, u64>,
+    targets: BTreeMap<u64, u64>,
+    pictures: BTreeMap<u64, Picture>,
+    ticks: u64,
+    // Recording. One command buffer at a time is enough.
+    recording: bool,
+    used: Vec<u64>,
+    target: u64,
+    push: [u32; 3],
+    copies: Vec<(u64, u64, vk::BufferImageCopy)>,
+    fences: BTreeMap<u64, Vec<u64>>,
+    signaled: BTreeMap<u64, bool>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// What happened since [`reset`].
+pub struct Report {
+    /// Calls that can fail, in order.
+    pub calls: Vec<&'static str>,
+    /// Kinds of the objects still alive.
+    pub live: Vec<&'static str>,
+    /// Broken rules.
+    pub problems: Vec<String>,
+    /// Objects destroyed after the injected failure.
+    pub destroyed_after_failure: usize,
+    /// Submissions to the queue.
+    pub submissions: usize,
+}
+
+/// Forget everything and follow a new plan.
+pub fn reset(plan: Plan) {
+    STATE.with_borrow_mut(|s| {
+        *s = State {
+            plan,
+            next: 0x1000,
+            ..State::default()
+        }
+    });
+}
+
+/// Look at the current state.
+pub fn report() -> Report {
+    STATE.with_borrow(|s| Report {
+        calls: s.calls.clone(),
+        live: s.objects.values().map(|o| o.kind).collect(),
+        problems: s.problems.clone(),
+        destroyed_after_failure: s.destroyed_at_failure.map_or(0, |n| s.destroyed - n),
+        submissions: s.submissions,
+    })
+}
+
+/// Let the GPU finish from now on.
+pub fn resume() {
+    STATE.with_borrow_mut(|s| s.plan.hang = false);
+}
+
+/// Whether the current thread is inside a driver call. Lets an allocator
+/// ignore the driver's own allocations.
+pub fn inside() -> bool {
+    DEPTH.get() > 0
+}
+
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        DEPTH.set(DEPTH.get() - 1);
+    }
+}
+
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    DEPTH.set(DEPTH.get() + 1);
+    let _guard = Guard;
+    STATE.with_borrow_mut(f)
+}
+
+impl State {
+    /// Count a call that can fail.
+    fn call(&mut self, name: &'static str) -> vk::Result {
+        let index = self.calls.len();
+        self.calls.push(name);
+        match self.plan.fail {
+            Some((n, result)) if n == index => {
+                self.destroyed_at_failure = Some(self.destroyed);
+                result
+            }
+            _ => vk::Result::SUCCESS,
+        }
+    }
+
+    fn problem(&mut self, text: String) {
+        self.problems.push(text);
+    }
+
+    fn check(&mut self, what: &str, handle: u64, kind: &str) {
+        match self.objects.get(&handle) {
+            Some(o) if o.kind == kind => {}
+            _ => self.problem(format!("{what}: {handle:#x} is not a live {kind}")),
+        }
+    }
+
+    fn create(&mut self, kind: &'static str, parents: &[u64]) -> u64 {
+        for parent in parents {
+            if !self.objects.contains_key(parent) {
+                self.problem(format!("{kind} created from a dead parent"));
+            }
+        }
+        self.next += 16;
+        let object = Object {
+            kind,
+            parents: parents.to_vec(),
+            busy: false,
+        };
+        self.objects.insert(self.next, object);
+        self.next
+    }
+
+    fn destroy(&mut self, kind: &'static str, handle: u64) {
+        self.destroyed += 1;
+        self.check("destroy", handle, kind);
+        if self.objects.get(&handle).is_some_and(|o| o.busy) {
+            self.problem(format!("{kind} destroyed while the GPU may use it"));
+        }
+        if let Some(child) = self.objects.values().find(|o| o.parents.contains(&handle)) {
+            let text = format!("{kind} destroyed before its {}", child.kind);
+            self.problem(text);
+        }
+        self.objects.remove(&handle);
+    }
+
+    fn mark(&mut self, handles: &[u64], busy: bool) {
+        for handle in handles {
+            if let Some(object) = self.objects.get_mut(handle) {
+                object.busy = busy;
+            }
+        }
+    }
+
+    fn fence(&mut self, fence: u64) -> vk::Result {
+        if self.plan.lost_after.is_some_and(|n| self.submissions >= n) {
+            return vk::Result::ERROR_DEVICE_LOST;
+        }
+        if self.plan.hang || !self.signaled.get(&fence).copied().unwrap_or(false) {
+            return vk::Result::NOT_READY;
+        }
+        let used = self.fences.remove(&fence).unwrap_or_default();
+        self.mark(&used, false);
+        vk::Result::SUCCESS
+    }
+
+    /// Part of an image: the scene's three probe pixels, then the fills.
+    fn read(picture: &Picture, area: vk::Rect2D) -> Vec<u32> {
+        let (left, top) = (area.offset.x as u32, area.offset.y as u32);
+        let (width, height) = (area.extent.width, area.extent.height);
+        let mut words = vec![0xff000000; (width * height) as usize];
+        let mut paint = |x: u32, y: u32, w: u32, h: u32, color: u32| {
+            let columns = x.max(left)..(x + w).min(left + width);
+            for row in y.max(top)..(y + h).min(top + height) {
+                for column in columns.clone() {
+                    words[((row - top) * width + column - left) as usize] = color;
+                }
+            }
+        };
+        let [frame, w, h] = picture.scene;
+        let center = 0xff0000ff | (frame & 255) << 16 | ((frame >> 8) & 255) << 8;
+        paint(w / 2, h / 2, 1, 1, center);
+        paint(w.max(1) - 1, h.max(1) - 1, 1, 1, 0xff0000ff);
+        paint(0, 0, 1, 1, 0xffff0000);
+        for (r, color) in &picture.fills {
+            let (x, y) = (r.offset.x as u32, r.offset.y as u32);
+            paint(x, y, r.extent.width, r.extent.height, *color);
+        }
+        words
+    }
+
+    fn execute(&mut self) {
+        for (image, buffer, region) in std::mem::take(&mut self.copies) {
+            let (origin, size) = (region.image_offset, region.image_extent);
+            let picture = self.pictures.entry(image).or_default();
+            let area = vk::Rect2D {
+                offset: vk::Offset2D {
+                    x: origin.x,
+                    y: origin.y,
+                },
+                extent: vk::Extent2D {
+                    width: size.width,
+                    height: size.height,
+                },
+            };
+            let mut words = Self::read(picture, area);
+            if let Some(n) = self.plan.corrupt
+                && (self.copied..self.copied + words.len()).contains(&n)
+            {
+                words[n - self.copied] ^= 1;
+            }
+            self.copied += words.len();
+            let start = region.buffer_offset as usize / 4;
+            let memory = self.bound.get(&buffer).copied().unwrap_or(0);
+            match self
+                .memory
+                .get_mut(&memory)
+                .and_then(|m| m.get_mut(start..start + words.len()))
+            {
+                Some(target) => target.copy_from_slice(&words),
+                None => self.problem("copy outside the buffer".into()),
+            }
+        }
+        self.ticks += 100_000;
+    }
+}
+
+/// Fill the usual count and array pair.
+unsafe fn list<T: Copy>(items: &[T], count: *mut u32, out: *mut T) -> vk::Result {
+    unsafe {
+        if out.is_null() {
+            *count = items.len() as u32;
+            return vk::Result::SUCCESS;
+        }
+        let n = items.len().min(*count as usize);
+        std::ptr::copy_nonoverlapping(items.as_ptr(), out, n);
+        *count = n as u32;
+        if n < items.len() {
+            vk::Result::INCOMPLETE
+        } else {
+            vk::Result::SUCCESS
+        }
+    }
+}
+
+macro_rules! attempt {
+    ($state:expr, $name:expr) => {
+        let result = $state.call($name);
+        if result != vk::Result::SUCCESS {
+            return result;
+        }
+    };
+}
+
+/// Functions that create one object from the device.
+macro_rules! creators {
+    ($($function:ident $name:literal $info:ident $handle:ident;)*) => {$(
+        unsafe extern "system" fn $function(
+            device: vk::Device,
+            _: *const vk::$info<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::$handle,
+        ) -> vk::Result {
+            with(|s| {
+                attempt!(s, $name);
+                let handle = s.create(stringify!($handle), &[device.as_raw()]);
+                unsafe { *out = vk::$handle::from_raw(handle) };
+                vk::Result::SUCCESS
+            })
+        }
+    )*};
+}
+
+macro_rules! destructors {
+    ($($function:ident $handle:ident;)*) => {$(
+        unsafe extern "system" fn $function(_: vk::Device, handle: vk::$handle, _: *const vk::AllocationCallbacks<'_>) {
+            with(|s| s.destroy(stringify!($handle), handle.as_raw()));
+        }
+    )*};
+}
+
+creators! {
+    create_semaphore "vkCreateSemaphore" SemaphoreCreateInfo Semaphore;
+    create_fence "vkCreateFence" FenceCreateInfo Fence;
+    create_command_pool "vkCreateCommandPool" CommandPoolCreateInfo CommandPool;
+    create_buffer "vkCreateBuffer" BufferCreateInfo Buffer;
+    create_render_pass "vkCreateRenderPass" RenderPassCreateInfo RenderPass;
+    create_shader_module "vkCreateShaderModule" ShaderModuleCreateInfo ShaderModule;
+    create_pipeline_layout "vkCreatePipelineLayout" PipelineLayoutCreateInfo PipelineLayout;
+    create_query_pool "vkCreateQueryPool" QueryPoolCreateInfo QueryPool;
+}
+
+destructors! {
+    destroy_semaphore Semaphore;
+    destroy_fence Fence;
+    destroy_command_pool CommandPool;
+    destroy_buffer Buffer;
+    destroy_render_pass RenderPass;
+    destroy_shader_module ShaderModule;
+    destroy_pipeline_layout PipelineLayout;
+    destroy_query_pool QueryPool;
+    destroy_pipeline Pipeline;
+    destroy_framebuffer Framebuffer;
+    destroy_image_view ImageView;
+}
+
+fn extension(name: &CStr) -> vk::ExtensionProperties {
+    let mut item = vk::ExtensionProperties::default();
+    for (to, from) in item.extension_name.iter_mut().zip(name.to_bytes_with_nul()) {
+        *to = *from as c_char;
+    }
+    item
+}
+
+fn extensions(s: &State, names: &[&'static CStr]) -> Vec<vk::ExtensionProperties> {
+    names
+        .iter()
+        .filter(|name| Some(**name) != s.plan.without)
+        .map(|name| extension(name))
+        .collect()
+}
+
+unsafe extern "system" fn enumerate_instance_extensions(
+    _: *const c_char,
+    count: *mut u32,
+    out: *mut vk::ExtensionProperties,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkEnumerateInstanceExtensionProperties");
+        let names = [
+            ash::khr::surface::NAME,
+            ash::khr::display::NAME,
+            ash::ext::headless_surface::NAME,
+        ];
+        unsafe { list(&extensions(s, &names), count, out) }
+    })
+}
+
+unsafe extern "system" fn enumerate_device_extensions(
+    _: vk::PhysicalDevice,
+    _: *const c_char,
+    count: *mut u32,
+    out: *mut vk::ExtensionProperties,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkEnumerateDeviceExtensionProperties");
+        unsafe { list(&extensions(s, &[ash::khr::swapchain::NAME]), count, out) }
+    })
+}
+
+unsafe extern "system" fn create_instance(
+    _: *const vk::InstanceCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Instance,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateInstance");
+        unsafe { *out = vk::Instance::from_raw(s.create("Instance", &[])) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn destroy_instance(
+    instance: vk::Instance,
+    _: *const vk::AllocationCallbacks<'_>,
+) {
+    with(|s| s.destroy("Instance", instance.as_raw()));
+}
+
+unsafe extern "system" fn enumerate_physical_devices(
+    instance: vk::Instance,
+    count: *mut u32,
+    out: *mut vk::PhysicalDevice,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkEnumeratePhysicalDevices");
+        // One GPU, which remembers its instance.
+        let gpu = vk::PhysicalDevice::from_raw(instance.as_raw() + 1);
+        unsafe { list(&[gpu], count, out) }
+    })
+}
+
+unsafe extern "system" fn physical_properties(
+    _: vk::PhysicalDevice,
+    out: *mut vk::PhysicalDeviceProperties,
+) {
+    let mut properties = vk::PhysicalDeviceProperties {
+        api_version: vk::make_api_version(0, 1, 1, 0),
+        ..Default::default()
+    };
+    for (to, from) in properties.device_name.iter_mut().zip(b"Mock\0") {
+        *to = *from as c_char;
+    }
+    properties.limits.timestamp_period = 10.0;
+    unsafe { *out = properties };
+}
+
+unsafe extern "system" fn queue_families(
+    _: vk::PhysicalDevice,
+    count: *mut u32,
+    out: *mut vk::QueueFamilyProperties,
+) {
+    let family = |flags| vk::QueueFamilyProperties {
+        queue_flags: flags,
+        queue_count: 1,
+        timestamp_valid_bits: 64,
+        ..Default::default()
+    };
+    // The first family cannot draw.
+    let families = [
+        family(vk::QueueFlags::COMPUTE),
+        family(vk::QueueFlags::GRAPHICS),
+    ];
+    let _ = unsafe { list(&families, count, out) };
+}
+
+unsafe extern "system" fn memory_properties(
+    _: vk::PhysicalDevice,
+    out: *mut vk::PhysicalDeviceMemoryProperties,
+) {
+    let mut memory = vk::PhysicalDeviceMemoryProperties {
+        memory_type_count: 2,
+        ..Default::default()
+    };
+    memory.memory_types[0].property_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+    memory.memory_types[1].property_flags =
+        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+    unsafe { *out = memory };
+}
+
+unsafe extern "system" fn display_properties(
+    _: vk::PhysicalDevice,
+    count: *mut u32,
+    out: *mut vk::DisplayPropertiesKHR<'_>,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetPhysicalDeviceDisplayPropertiesKHR");
+        let display = vk::DisplayPropertiesKHR::default().display(vk::DisplayKHR::from_raw(7));
+        unsafe { list(&[display], count, out.cast()) }
+    })
+}
+
+unsafe extern "system" fn display_modes(
+    _: vk::PhysicalDevice,
+    _: vk::DisplayKHR,
+    count: *mut u32,
+    out: *mut vk::DisplayModePropertiesKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetDisplayModePropertiesKHR");
+        let refresh_rate = if s.plan.refresh == 0 {
+            60_000
+        } else {
+            s.plan.refresh
+        };
+        let mode = vk::DisplayModePropertiesKHR {
+            display_mode: vk::DisplayModeKHR::from_raw(9),
+            parameters: vk::DisplayModeParametersKHR {
+                visible_region: EXTENT,
+                refresh_rate,
+            },
+        };
+        unsafe { list(&[mode], count, out) }
+    })
+}
+
+fn create_surface(
+    instance: vk::Instance,
+    name: &'static str,
+    out: *mut vk::SurfaceKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, name);
+        let surface = s.create("SurfaceKHR", &[instance.as_raw()]);
+        unsafe { *out = vk::SurfaceKHR::from_raw(surface) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn create_display_surface(
+    instance: vk::Instance,
+    _: *const vk::DisplaySurfaceCreateInfoKHR<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::SurfaceKHR,
+) -> vk::Result {
+    create_surface(instance, "vkCreateDisplayPlaneSurfaceKHR", out)
+}
+
+unsafe extern "system" fn create_headless_surface(
+    instance: vk::Instance,
+    _: *const vk::HeadlessSurfaceCreateInfoEXT<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::SurfaceKHR,
+) -> vk::Result {
+    create_surface(instance, "vkCreateHeadlessSurfaceEXT", out)
+}
+
+unsafe extern "system" fn destroy_surface(
+    _: vk::Instance,
+    surface: vk::SurfaceKHR,
+    _: *const vk::AllocationCallbacks<'_>,
+) {
+    with(|s| s.destroy("SurfaceKHR", surface.as_raw()));
+}
+
+unsafe extern "system" fn surface_support(
+    _: vk::PhysicalDevice,
+    family: u32,
+    _: vk::SurfaceKHR,
+    out: *mut vk::Bool32,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetPhysicalDeviceSurfaceSupportKHR");
+        unsafe { *out = u32::from(family == 1) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn surface_capabilities(
+    _: vk::PhysicalDevice,
+    _: vk::SurfaceKHR,
+    out: *mut vk::SurfaceCapabilitiesKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        let caps = vk::SurfaceCapabilitiesKHR {
+            min_image_count: 2,
+            max_image_count: 4,
+            current_extent: EXTENT,
+            min_image_extent: EXTENT,
+            max_image_extent: EXTENT,
+            max_image_array_layers: 1,
+            supported_transforms: vk::SurfaceTransformFlagsKHR::IDENTITY,
+            current_transform: vk::SurfaceTransformFlagsKHR::IDENTITY,
+            supported_composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
+            supported_usage_flags: vk::ImageUsageFlags::COLOR_ATTACHMENT
+                | vk::ImageUsageFlags::TRANSFER_SRC,
+        };
+        unsafe { *out = caps };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn surface_formats(
+    _: vk::PhysicalDevice,
+    _: vk::SurfaceKHR,
+    count: *mut u32,
+    out: *mut vk::SurfaceFormatKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+        let format = vk::SurfaceFormatKHR {
+            format: vk::Format::B8G8R8A8_UNORM,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        unsafe { list(&[format], count, out) }
+    })
+}
+
+unsafe extern "system" fn present_modes(
+    _: vk::PhysicalDevice,
+    _: vk::SurfaceKHR,
+    count: *mut u32,
+    out: *mut vk::PresentModeKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+        unsafe { list(&[vk::PresentModeKHR::FIFO], count, out) }
+    })
+}
+
+unsafe extern "system" fn create_device(
+    gpu: vk::PhysicalDevice,
+    _: *const vk::DeviceCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Device,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateDevice");
+        let device = s.create("Device", &[gpu.as_raw() - 1]);
+        unsafe { *out = vk::Device::from_raw(device) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn destroy_device(
+    device: vk::Device,
+    _: *const vk::AllocationCallbacks<'_>,
+) {
+    with(|s| s.destroy("Device", device.as_raw()));
+}
+
+unsafe extern "system" fn device_queue(device: vk::Device, _: u32, _: u32, out: *mut vk::Queue) {
+    unsafe { *out = vk::Queue::from_raw(device.as_raw() + 1) };
+}
+
+unsafe extern "system" fn device_wait_idle(_: vk::Device) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkDeviceWaitIdle");
+        let fences: Vec<u64> = s.fences.keys().copied().collect();
+        for fence in fences {
+            let result = s.fence(fence);
+            if result != vk::Result::SUCCESS {
+                // A real driver would block. The tests never get here.
+                return vk::Result::ERROR_DEVICE_LOST;
+            }
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn create_swapchain(
+    device: vk::Device,
+    info: *const vk::SwapchainCreateInfoKHR<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::SwapchainKHR,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateSwapchainKHR");
+        let info = unsafe { &*info };
+        if info.old_swapchain != vk::SwapchainKHR::null() {
+            s.check("old swapchain", info.old_swapchain.as_raw(), "SwapchainKHR");
+        }
+        let chain = s.create("SwapchainKHR", &[device.as_raw(), info.surface.as_raw()]);
+        // The images are not objects of the application.
+        let images = (1..=u64::from(info.min_image_count))
+            .map(|i| chain + i)
+            .collect();
+        s.images.insert(chain, images);
+        unsafe { *out = vk::SwapchainKHR::from_raw(chain) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn destroy_swapchain(
+    _: vk::Device,
+    chain: vk::SwapchainKHR,
+    _: *const vk::AllocationCallbacks<'_>,
+) {
+    with(|s| {
+        s.destroy("SwapchainKHR", chain.as_raw());
+        s.images.remove(&chain.as_raw());
+    });
+}
+
+unsafe extern "system" fn swapchain_images(
+    _: vk::Device,
+    chain: vk::SwapchainKHR,
+    count: *mut u32,
+    out: *mut vk::Image,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetSwapchainImagesKHR");
+        let images: Vec<vk::Image> = s.images[&chain.as_raw()]
+            .iter()
+            .map(|&i| vk::Image::from_raw(i))
+            .collect();
+        unsafe { list(&images, count, out) }
+    })
+}
+
+unsafe extern "system" fn acquire_next_image(
+    _: vk::Device,
+    chain: vk::SwapchainKHR,
+    _: u64,
+    semaphore: vk::Semaphore,
+    _: vk::Fence,
+    out: *mut u32,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkAcquireNextImageKHR");
+        s.check("acquire", chain.as_raw(), "SwapchainKHR");
+        s.check("acquire", semaphore.as_raw(), "Semaphore");
+        let n = s.acquisitions;
+        s.acquisitions += 1;
+        let count = s.images.get(&chain.as_raw()).map_or(1, Vec::len);
+        unsafe { *out = (n % count) as u32 };
+        if s.plan.suboptimal == Some(n) {
+            vk::Result::SUBOPTIMAL_KHR
+        } else {
+            vk::Result::SUCCESS
+        }
+    })
+}
+
+unsafe extern "system" fn queue_present(
+    _: vk::Queue,
+    info: *const vk::PresentInfoKHR<'_>,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkQueuePresentKHR");
+        let info = unsafe { &*info };
+        s.check(
+            "present",
+            unsafe { *info.p_swapchains }.as_raw(),
+            "SwapchainKHR",
+        );
+        s.check(
+            "present",
+            unsafe { *info.p_wait_semaphores }.as_raw(),
+            "Semaphore",
+        );
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn create_image_view(
+    device: vk::Device,
+    info: *const vk::ImageViewCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::ImageView,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateImageView");
+        let image = unsafe { &*info }.image.as_raw();
+        let chain = s.images.iter().find(|(_, list)| list.contains(&image));
+        let chain = chain.map_or(0, |(&chain, _)| chain);
+        let view = s.create("ImageView", &[device.as_raw(), chain]);
+        s.views.insert(view, image);
+        unsafe { *out = vk::ImageView::from_raw(view) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn create_framebuffer(
+    device: vk::Device,
+    info: *const vk::FramebufferCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Framebuffer,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateFramebuffer");
+        let info = unsafe { &*info };
+        let view = unsafe { *info.p_attachments }.as_raw();
+        let parents = [device.as_raw(), info.render_pass.as_raw(), view];
+        let target = s.create("Framebuffer", &parents);
+        let image = s.views.get(&view).copied().unwrap_or(0);
+        s.targets.insert(target, image);
+        unsafe { *out = vk::Framebuffer::from_raw(target) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn create_graphics_pipelines(
+    device: vk::Device,
+    _: vk::PipelineCache,
+    _: u32,
+    info: *const vk::GraphicsPipelineCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Pipeline,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateGraphicsPipelines");
+        let info = unsafe { &*info };
+        for i in 0..info.stage_count as usize {
+            let module = unsafe { &*info.p_stages.add(i) }.module;
+            s.check("pipeline", module.as_raw(), "ShaderModule");
+        }
+        s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
+        let pipeline = s.create("Pipeline", &[device.as_raw(), info.layout.as_raw()]);
+        unsafe { *out = vk::Pipeline::from_raw(pipeline) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn buffer_requirements(
+    _: vk::Device,
+    _: vk::Buffer,
+    out: *mut vk::MemoryRequirements,
+) {
+    // Larger than any copy of the tests.
+    let needs = vk::MemoryRequirements {
+        size: 4 << 20,
+        alignment: 256,
+        memory_type_bits: 3,
+    };
+    unsafe { *out = needs };
+}
+
+unsafe extern "system" fn allocate_memory(
+    device: vk::Device,
+    info: *const vk::MemoryAllocateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::DeviceMemory,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkAllocateMemory");
+        let info = unsafe { &*info };
+        if info.memory_type_index != 1 {
+            s.problem("memory is not host visible".into());
+        }
+        let memory = s.create("DeviceMemory", &[device.as_raw()]);
+        s.memory
+            .insert(memory, vec![0; info.allocation_size as usize / 4]);
+        unsafe { *out = vk::DeviceMemory::from_raw(memory) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn free_memory(
+    _: vk::Device,
+    memory: vk::DeviceMemory,
+    _: *const vk::AllocationCallbacks<'_>,
+) {
+    with(|s| {
+        s.destroy("DeviceMemory", memory.as_raw());
+        s.memory.remove(&memory.as_raw());
+    });
+}
+
+unsafe extern "system" fn bind_buffer_memory(
+    _: vk::Device,
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    _: u64,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkBindBufferMemory");
+        s.bound.insert(buffer.as_raw(), memory.as_raw());
+        if let Some(object) = s.objects.get_mut(&buffer.as_raw()) {
+            object.parents.push(memory.as_raw());
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn map_memory(
+    _: vk::Device,
+    memory: vk::DeviceMemory,
+    _: u64,
+    _: u64,
+    _: vk::MemoryMapFlags,
+    out: *mut *mut c_void,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkMapMemory");
+        match s.memory.get_mut(&memory.as_raw()) {
+            Some(words) => unsafe { *out = words.as_mut_ptr().cast() },
+            None => s.problem("map of dead memory".into()),
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn unmap_memory(_: vk::Device, memory: vk::DeviceMemory) {
+    with(|s| s.check("unmap", memory.as_raw(), "DeviceMemory"));
+}
+
+unsafe extern "system" fn allocate_command_buffers(
+    _: vk::Device,
+    info: *const vk::CommandBufferAllocateInfo<'_>,
+    out: *mut vk::CommandBuffer,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkAllocateCommandBuffers");
+        // Freed with the pool, which it remembers.
+        let pool = unsafe { &*info }.command_pool.as_raw();
+        unsafe { *out = vk::CommandBuffer::from_raw(pool + 1) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn reset_command_pool(
+    _: vk::Device,
+    pool: vk::CommandPool,
+    _: vk::CommandPoolResetFlags,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkResetCommandPool");
+        s.check("reset", pool.as_raw(), "CommandPool");
+        if s.objects.get(&pool.as_raw()).is_some_and(|o| o.busy) {
+            s.problem("command pool reset while the GPU may use it".into());
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn begin_command_buffer(
+    commands: vk::CommandBuffer,
+    _: *const vk::CommandBufferBeginInfo<'_>,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkBeginCommandBuffer");
+        s.recording = true;
+        s.copies.clear();
+        s.used.clear();
+        s.used.push(commands.as_raw() - 1);
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn end_command_buffer(_: vk::CommandBuffer) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkEndCommandBuffer");
+        s.recording = false;
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn reset_fences(
+    _: vk::Device,
+    _: u32,
+    fence: *const vk::Fence,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkResetFences");
+        let fence = unsafe { *fence }.as_raw();
+        if s.fences.contains_key(&fence) {
+            s.problem("fence reset while the GPU may signal it".into());
+        }
+        s.signaled.insert(fence, false);
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn queue_submit(
+    _: vk::Queue,
+    _: u32,
+    info: *const vk::SubmitInfo<'_>,
+    fence: vk::Fence,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkQueueSubmit");
+        let info = unsafe { &*info };
+        if s.recording {
+            s.problem("submission of an open command buffer".into());
+        }
+        let semaphores =
+            unsafe { [*info.p_wait_semaphores, *info.p_signal_semaphores].map(Handle::as_raw) };
+        let mut used = s.used.clone();
+        used.extend(semaphores);
+        used.push(fence.as_raw());
+        for handle in &used {
+            if !s.objects.contains_key(handle) {
+                s.problem("submission of a dead object".into());
+            }
+        }
+        s.mark(&used, true);
+        s.fences.insert(fence.as_raw(), used);
+        s.signaled.insert(fence.as_raw(), true);
+        s.submissions += 1;
+        s.execute();
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn wait_for_fences(
+    _: vk::Device,
+    _: u32,
+    fence: *const vk::Fence,
+    _: vk::Bool32,
+    _: u64,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkWaitForFences");
+        match s.fence(unsafe { *fence }.as_raw()) {
+            vk::Result::NOT_READY => vk::Result::TIMEOUT,
+            result => result,
+        }
+    })
+}
+
+unsafe extern "system" fn fence_status(_: vk::Device, fence: vk::Fence) -> vk::Result {
+    with(|s| s.fence(fence.as_raw()))
+}
+
+unsafe extern "system" fn query_results(
+    _: vk::Device,
+    _: vk::QueryPool,
+    _: u32,
+    _: u32,
+    _: usize,
+    out: *mut c_void,
+    _: u64,
+    _: vk::QueryResultFlags,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetQueryPoolResults");
+        // 1 ms at 10 ns per tick.
+        unsafe { *out.cast::<[u64; 2]>() = [s.ticks, s.ticks + 100_000] };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn cmd_reset_query_pool(
+    _: vk::CommandBuffer,
+    pool: vk::QueryPool,
+    _: u32,
+    _: u32,
+) {
+    with(|s| s.used.push(pool.as_raw()));
+}
+
+unsafe extern "system" fn cmd_write_timestamp(
+    _: vk::CommandBuffer,
+    _: vk::PipelineStageFlags,
+    pool: vk::QueryPool,
+    _: u32,
+) {
+    with(|s| s.check("timestamp", pool.as_raw(), "QueryPool"));
+}
+
+unsafe extern "system" fn cmd_begin_render_pass(
+    _: vk::CommandBuffer,
+    info: *const vk::RenderPassBeginInfo<'_>,
+    _: vk::SubpassContents,
+) {
+    with(|s| {
+        let info = unsafe { &*info };
+        let (pass, target) = (info.render_pass.as_raw(), info.framebuffer.as_raw());
+        s.check("render pass", target, "Framebuffer");
+        s.used.extend([pass, target]);
+        s.target = s.targets.get(&target).copied().unwrap_or(0);
+    });
+}
+
+unsafe extern "system" fn cmd_end_render_pass(_: vk::CommandBuffer) {}
+
+unsafe extern "system" fn cmd_bind_pipeline(
+    _: vk::CommandBuffer,
+    _: vk::PipelineBindPoint,
+    pipeline: vk::Pipeline,
+) {
+    with(|s| s.used.push(pipeline.as_raw()));
+}
+
+unsafe extern "system" fn cmd_push_constants(
+    _: vk::CommandBuffer,
+    _: vk::PipelineLayout,
+    _: vk::ShaderStageFlags,
+    _: u32,
+    size: u32,
+    data: *const c_void,
+) {
+    with(|s| {
+        if size < 12 {
+            s.problem("push constants are too short".into());
+            return;
+        }
+        s.push = unsafe { data.cast::<[u32; 3]>().read_unaligned() };
+    });
+}
+
+unsafe extern "system" fn cmd_draw(_: vk::CommandBuffer, _: u32, _: u32, _: u32, _: u32) {
+    with(|s| {
+        let picture = Picture {
+            scene: s.push,
+            fills: Vec::new(),
+        };
+        s.pictures.insert(s.target, picture);
+    });
+}
+
+unsafe extern "system" fn cmd_clear_attachments(
+    _: vk::CommandBuffer,
+    _: u32,
+    attachment: *const vk::ClearAttachment,
+    count: u32,
+    rects: *const vk::ClearRect,
+) {
+    with(|s| {
+        let color = unsafe { (*attachment).clear_value.color.float32 };
+        let byte = |v: f32| (v * 255.0) as u32;
+        let color =
+            byte(color[3]) << 24 | byte(color[0]) << 16 | byte(color[1]) << 8 | byte(color[2]);
+        let rects = unsafe { std::slice::from_raw_parts(rects, count as usize) };
+        let picture = s.pictures.entry(s.target).or_default();
+        picture.fills.extend(rects.iter().map(|r| (r.rect, color)));
+    });
+}
+
+unsafe extern "system" fn cmd_pipeline_barrier(
+    _: vk::CommandBuffer,
+    _: vk::PipelineStageFlags,
+    _: vk::PipelineStageFlags,
+    _: vk::DependencyFlags,
+    _: u32,
+    _: *const vk::MemoryBarrier<'_>,
+    _: u32,
+    _: *const vk::BufferMemoryBarrier<'_>,
+    _: u32,
+    _: *const vk::ImageMemoryBarrier<'_>,
+) {
+}
+
+unsafe extern "system" fn cmd_copy_image_to_buffer(
+    _: vk::CommandBuffer,
+    image: vk::Image,
+    _: vk::ImageLayout,
+    buffer: vk::Buffer,
+    count: u32,
+    regions: *const vk::BufferImageCopy,
+) {
+    with(|s| {
+        s.used.push(buffer.as_raw());
+        for region in unsafe { std::slice::from_raw_parts(regions, count as usize) } {
+            s.copies.push((image.as_raw(), buffer.as_raw(), *region));
+        }
+    });
+}
+
+unsafe extern "system" fn device_lookup(
+    _: vk::Device,
+    name: *const c_char,
+) -> vk::PFN_vkVoidFunction {
+    find(name)
+}
+
+/// The driver's entry point.
+///
+/// # Safety
+/// `name` must be a valid C string.
+pub unsafe extern "system" fn lookup(
+    _: vk::Instance,
+    name: *const c_char,
+) -> vk::PFN_vkVoidFunction {
+    find(name)
+}
+
+/// Checks every signature against the Vulkan declaration.
+macro_rules! table {
+    ($name:expr; $($text:literal $kind:ident $function:ident;)*) => {
+        match $name {
+            $($text => {
+                let function: vk::$kind = $function;
+                // The caller casts it back to the type that belongs to the name.
+                Some(unsafe {
+                    std::mem::transmute::<vk::$kind, unsafe extern "system" fn()>(function)
+                })
+            })*
+            _ => None,
+        }
+    };
+}
+
+fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
+    let name = unsafe { CStr::from_ptr(name) };
+    if with(|s| s.plan.missing == Some(name)) {
+        return None;
+    }
+    table! { name.to_bytes();
+        b"vkEnumerateInstanceExtensionProperties" PFN_vkEnumerateInstanceExtensionProperties enumerate_instance_extensions;
+        b"vkCreateInstance" PFN_vkCreateInstance create_instance;
+        b"vkDestroyInstance" PFN_vkDestroyInstance destroy_instance;
+        b"vkEnumeratePhysicalDevices" PFN_vkEnumeratePhysicalDevices enumerate_physical_devices;
+        b"vkGetPhysicalDeviceProperties" PFN_vkGetPhysicalDeviceProperties physical_properties;
+        b"vkGetPhysicalDeviceQueueFamilyProperties" PFN_vkGetPhysicalDeviceQueueFamilyProperties queue_families;
+        b"vkGetPhysicalDeviceMemoryProperties" PFN_vkGetPhysicalDeviceMemoryProperties memory_properties;
+        b"vkEnumerateDeviceExtensionProperties" PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions;
+        b"vkCreateDevice" PFN_vkCreateDevice create_device;
+        b"vkGetDeviceProcAddr" PFN_vkGetDeviceProcAddr device_lookup;
+        b"vkGetPhysicalDeviceDisplayPropertiesKHR" PFN_vkGetPhysicalDeviceDisplayPropertiesKHR display_properties;
+        b"vkGetDisplayModePropertiesKHR" PFN_vkGetDisplayModePropertiesKHR display_modes;
+        b"vkCreateDisplayPlaneSurfaceKHR" PFN_vkCreateDisplayPlaneSurfaceKHR create_display_surface;
+        b"vkCreateHeadlessSurfaceEXT" PFN_vkCreateHeadlessSurfaceEXT create_headless_surface;
+        b"vkDestroySurfaceKHR" PFN_vkDestroySurfaceKHR destroy_surface;
+        b"vkGetPhysicalDeviceSurfaceSupportKHR" PFN_vkGetPhysicalDeviceSurfaceSupportKHR surface_support;
+        b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR surface_capabilities;
+        b"vkGetPhysicalDeviceSurfaceFormatsKHR" PFN_vkGetPhysicalDeviceSurfaceFormatsKHR surface_formats;
+        b"vkGetPhysicalDeviceSurfacePresentModesKHR" PFN_vkGetPhysicalDeviceSurfacePresentModesKHR present_modes;
+        b"vkDestroyDevice" PFN_vkDestroyDevice destroy_device;
+        b"vkGetDeviceQueue" PFN_vkGetDeviceQueue device_queue;
+        b"vkDeviceWaitIdle" PFN_vkDeviceWaitIdle device_wait_idle;
+        b"vkCreateSwapchainKHR" PFN_vkCreateSwapchainKHR create_swapchain;
+        b"vkDestroySwapchainKHR" PFN_vkDestroySwapchainKHR destroy_swapchain;
+        b"vkGetSwapchainImagesKHR" PFN_vkGetSwapchainImagesKHR swapchain_images;
+        b"vkAcquireNextImageKHR" PFN_vkAcquireNextImageKHR acquire_next_image;
+        b"vkQueuePresentKHR" PFN_vkQueuePresentKHR queue_present;
+        b"vkCreateSemaphore" PFN_vkCreateSemaphore create_semaphore;
+        b"vkDestroySemaphore" PFN_vkDestroySemaphore destroy_semaphore;
+        b"vkCreateFence" PFN_vkCreateFence create_fence;
+        b"vkDestroyFence" PFN_vkDestroyFence destroy_fence;
+        b"vkResetFences" PFN_vkResetFences reset_fences;
+        b"vkWaitForFences" PFN_vkWaitForFences wait_for_fences;
+        b"vkGetFenceStatus" PFN_vkGetFenceStatus fence_status;
+        b"vkCreateCommandPool" PFN_vkCreateCommandPool create_command_pool;
+        b"vkDestroyCommandPool" PFN_vkDestroyCommandPool destroy_command_pool;
+        b"vkResetCommandPool" PFN_vkResetCommandPool reset_command_pool;
+        b"vkAllocateCommandBuffers" PFN_vkAllocateCommandBuffers allocate_command_buffers;
+        b"vkBeginCommandBuffer" PFN_vkBeginCommandBuffer begin_command_buffer;
+        b"vkEndCommandBuffer" PFN_vkEndCommandBuffer end_command_buffer;
+        b"vkQueueSubmit" PFN_vkQueueSubmit queue_submit;
+        b"vkCreateBuffer" PFN_vkCreateBuffer create_buffer;
+        b"vkDestroyBuffer" PFN_vkDestroyBuffer destroy_buffer;
+        b"vkGetBufferMemoryRequirements" PFN_vkGetBufferMemoryRequirements buffer_requirements;
+        b"vkAllocateMemory" PFN_vkAllocateMemory allocate_memory;
+        b"vkFreeMemory" PFN_vkFreeMemory free_memory;
+        b"vkBindBufferMemory" PFN_vkBindBufferMemory bind_buffer_memory;
+        b"vkMapMemory" PFN_vkMapMemory map_memory;
+        b"vkUnmapMemory" PFN_vkUnmapMemory unmap_memory;
+        b"vkCreateImageView" PFN_vkCreateImageView create_image_view;
+        b"vkDestroyImageView" PFN_vkDestroyImageView destroy_image_view;
+        b"vkCreateRenderPass" PFN_vkCreateRenderPass create_render_pass;
+        b"vkDestroyRenderPass" PFN_vkDestroyRenderPass destroy_render_pass;
+        b"vkCreateFramebuffer" PFN_vkCreateFramebuffer create_framebuffer;
+        b"vkDestroyFramebuffer" PFN_vkDestroyFramebuffer destroy_framebuffer;
+        b"vkCreateShaderModule" PFN_vkCreateShaderModule create_shader_module;
+        b"vkDestroyShaderModule" PFN_vkDestroyShaderModule destroy_shader_module;
+        b"vkCreatePipelineLayout" PFN_vkCreatePipelineLayout create_pipeline_layout;
+        b"vkDestroyPipelineLayout" PFN_vkDestroyPipelineLayout destroy_pipeline_layout;
+        b"vkCreateGraphicsPipelines" PFN_vkCreateGraphicsPipelines create_graphics_pipelines;
+        b"vkDestroyPipeline" PFN_vkDestroyPipeline destroy_pipeline;
+        b"vkCreateQueryPool" PFN_vkCreateQueryPool create_query_pool;
+        b"vkDestroyQueryPool" PFN_vkDestroyQueryPool destroy_query_pool;
+        b"vkGetQueryPoolResults" PFN_vkGetQueryPoolResults query_results;
+        b"vkCmdResetQueryPool" PFN_vkCmdResetQueryPool cmd_reset_query_pool;
+        b"vkCmdWriteTimestamp" PFN_vkCmdWriteTimestamp cmd_write_timestamp;
+        b"vkCmdBeginRenderPass" PFN_vkCmdBeginRenderPass cmd_begin_render_pass;
+        b"vkCmdEndRenderPass" PFN_vkCmdEndRenderPass cmd_end_render_pass;
+        b"vkCmdBindPipeline" PFN_vkCmdBindPipeline cmd_bind_pipeline;
+        b"vkCmdPushConstants" PFN_vkCmdPushConstants cmd_push_constants;
+        b"vkCmdDraw" PFN_vkCmdDraw cmd_draw;
+        b"vkCmdClearAttachments" PFN_vkCmdClearAttachments cmd_clear_attachments;
+        b"vkCmdPipelineBarrier" PFN_vkCmdPipelineBarrier cmd_pipeline_barrier;
+        b"vkCmdCopyImageToBuffer" PFN_vkCmdCopyImageToBuffer cmd_copy_image_to_buffer;
+    }
+}

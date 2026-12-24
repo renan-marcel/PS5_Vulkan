@@ -1,0 +1,380 @@
+// Copyright (C) 2026 Mihawk-99
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    Device, Error, Frame, Result, SwapchainImage,
+    device::{DeviceInner, same},
+    error::Named,
+    surface::SwapchainInner,
+};
+use alloc::rc::Rc;
+use ash::vk;
+
+const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+
+pub(crate) struct ViewInner {
+    raw: vk::ImageView,
+    format: vk::Format,
+    extent: vk::Extent2D,
+    chain: Rc<SwapchainInner>,
+}
+
+impl Drop for ViewInner {
+    fn drop(&mut self) {
+        let device = &self.chain.device;
+        device.release(|raw| unsafe { raw.destroy_image_view(self.raw, None) });
+    }
+}
+
+/// A view of a swapchain image. Keeps the swapchain alive.
+pub struct ImageView(Rc<ViewInner>);
+
+impl ImageView {
+    /// View the whole image.
+    pub fn new(image: &SwapchainImage<'_>) -> Result<Self> {
+        let info = vk::ImageViewCreateInfo::default()
+            .image(image.raw)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(image.format())
+            .subresource_range(COLOR);
+        let raw = unsafe { image.chain.device.raw.create_image_view(&info, None) }
+            .named("vkCreateImageView")?;
+        Ok(Self(Rc::new(ViewInner {
+            raw,
+            format: image.format(),
+            extent: image.extent(),
+            chain: image.chain.clone(),
+        })))
+    }
+}
+
+/// What a render pass does with the image it receives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contents {
+    /// Clear it. The previous layout does not matter.
+    Clear,
+    /// Keep it. The image must be in the color attachment layout.
+    Keep,
+}
+
+pub(crate) struct PassInner {
+    pub raw: vk::RenderPass,
+    format: vk::Format,
+    device: Rc<DeviceInner>,
+}
+
+impl Drop for PassInner {
+    fn drop(&mut self) {
+        self.device
+            .release(|raw| unsafe { raw.destroy_render_pass(self.raw, None) });
+    }
+}
+
+/// A pass over one color image. Leaves it in the color attachment layout.
+pub struct RenderPass(pub(crate) Rc<PassInner>);
+
+impl RenderPass {
+    /// Create a pass for images of `format`.
+    pub fn new(device: &Device, format: vk::Format, contents: Contents) -> Result<Self> {
+        let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+        let (load, initial) = match contents {
+            Contents::Clear => (vk::AttachmentLoadOp::CLEAR, vk::ImageLayout::UNDEFINED),
+            Contents::Keep => (vk::AttachmentLoadOp::LOAD, layout),
+        };
+        let attachments = [vk::AttachmentDescription::default()
+            .format(format)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(load)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(initial)
+            .final_layout(layout)];
+        let colors = [vk::AttachmentReference::default()
+            .attachment(0)
+            .layout(layout)];
+        let subpasses = [vk::SubpassDescription::default().color_attachments(&colors)];
+        let info = vk::RenderPassCreateInfo::default()
+            .attachments(&attachments)
+            .subpasses(&subpasses);
+        let raw =
+            unsafe { device.0.raw.create_render_pass(&info, None) }.named("vkCreateRenderPass")?;
+        Ok(Self(Rc::new(PassInner {
+            raw,
+            format,
+            device: device.0.clone(),
+        })))
+    }
+}
+
+pub(crate) struct FramebufferInner {
+    pub raw: vk::Framebuffer,
+    pub extent: vk::Extent2D,
+    pass: Rc<PassInner>,
+    _view: Rc<ViewInner>,
+}
+
+impl Drop for FramebufferInner {
+    fn drop(&mut self) {
+        let device = &self.pass.device;
+        device.release(|raw| unsafe { raw.destroy_framebuffer(self.raw, None) });
+    }
+}
+
+/// The image a render pass draws on.
+pub struct Framebuffer(pub(crate) Rc<FramebufferInner>);
+
+impl Framebuffer {
+    /// Attach a view. Works with every [`RenderPass`] of the same format.
+    pub fn new(pass: &RenderPass, view: &ImageView) -> Result<Self> {
+        let device = &pass.0.device;
+        same(device, &view.0.chain.device)?;
+        if pass.0.format != view.0.format {
+            return Err(Error::Unsupported("framebuffer format"));
+        }
+        let views = [view.0.raw];
+        let extent = view.0.extent;
+        let info = vk::FramebufferCreateInfo::default()
+            .render_pass(pass.0.raw)
+            .attachments(&views)
+            .width(extent.width)
+            .height(extent.height)
+            .layers(1);
+        let raw =
+            unsafe { device.raw.create_framebuffer(&info, None) }.named("vkCreateFramebuffer")?;
+        Ok(Self(Rc::new(FramebufferInner {
+            raw,
+            extent,
+            pass: pass.0.clone(),
+            _view: view.0.clone(),
+        })))
+    }
+}
+
+/// What a [`Pipeline`] is made of. It draws triangle lists without vertex
+/// buffers and covers the whole extent.
+pub struct PipelineInfo<'a> {
+    /// SPIR-V of the vertex shader. The entry point is `main`.
+    pub vertex: &'a [u32],
+    /// SPIR-V of the fragment shader. The entry point is `main`.
+    pub fragment: &'a [u32],
+    /// Viewport size.
+    pub extent: vk::Extent2D,
+    /// Stages that read the push constants.
+    pub push_stages: vk::ShaderStageFlags,
+    /// Bytes of push constants.
+    pub push_size: u32,
+    /// Blend by source alpha instead of replacing.
+    pub blend: bool,
+}
+
+struct Shader<'a> {
+    raw: vk::ShaderModule,
+    device: &'a DeviceInner,
+}
+
+impl<'a> Shader<'a> {
+    unsafe fn new(device: &'a DeviceInner, code: &[u32]) -> Result<Self> {
+        let info = vk::ShaderModuleCreateInfo::default().code(code);
+        let raw = unsafe { device.raw.create_shader_module(&info, None) }
+            .named("vkCreateShaderModule")?;
+        Ok(Self { raw, device })
+    }
+}
+
+impl Drop for Shader<'_> {
+    fn drop(&mut self) {
+        self.device
+            .release(|raw| unsafe { raw.destroy_shader_module(self.raw, None) });
+    }
+}
+
+pub(crate) struct PipelineInner {
+    pub raw: vk::Pipeline,
+    pub layout: vk::PipelineLayout,
+    pub push_stages: vk::ShaderStageFlags,
+    device: Rc<DeviceInner>,
+}
+
+impl Drop for PipelineInner {
+    fn drop(&mut self) {
+        self.device.release(|raw| unsafe {
+            if self.raw != vk::Pipeline::null() {
+                raw.destroy_pipeline(self.raw, None);
+            }
+            raw.destroy_pipeline_layout(self.layout, None);
+        });
+    }
+}
+
+/// Compiled shaders and fixed drawing state.
+pub struct Pipeline(pub(crate) Rc<PipelineInner>);
+
+impl Pipeline {
+    /// Compile a pipeline for `pass`.
+    ///
+    /// # Safety
+    /// Both shaders must be valid SPIR-V for this device, with matching
+    /// interfaces, and read nothing but push constants within `push_size`.
+    pub unsafe fn new(device: &Device, pass: &RenderPass, info: &PipelineInfo<'_>) -> Result<Self> {
+        device.same(&pass.0.device)?;
+        let api = &device.0.raw;
+        let vertex = unsafe { Shader::new(&device.0, info.vertex) }?;
+        let fragment = unsafe { Shader::new(&device.0, info.fragment) }?;
+        let ranges = [vk::PushConstantRange::default()
+            .stage_flags(info.push_stages)
+            .size(info.push_size)];
+        let ranges = if info.push_size == 0 {
+            &[][..]
+        } else {
+            &ranges
+        };
+        let layout = vk::PipelineLayoutCreateInfo::default().push_constant_ranges(ranges);
+        let layout =
+            unsafe { api.create_pipeline_layout(&layout, None) }.named("vkCreatePipelineLayout")?;
+        let mut inner = PipelineInner {
+            raw: vk::Pipeline::null(),
+            layout,
+            push_stages: info.push_stages,
+            device: device.0.clone(),
+        };
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(vertex.raw)
+                .name(c"main"),
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(fragment.raw)
+                .name(c"main"),
+        ];
+        let input = vk::PipelineVertexInputStateCreateInfo::default();
+        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+            .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let viewports = [vk::Viewport::default()
+            .width(info.extent.width as f32)
+            .height(info.extent.height as f32)
+            .max_depth(1.0)];
+        let scissors = [info.extent.into()];
+        let viewport = vk::PipelineViewportStateCreateInfo::default()
+            .viewports(&viewports)
+            .scissors(&scissors);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().line_width(1.0);
+        let samples = vk::PipelineMultisampleStateCreateInfo::default()
+            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let mut blend = vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        if info.blend {
+            blend = blend
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE);
+        }
+        let blends = [blend];
+        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
+        let create = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&input)
+            .input_assembly_state(&assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&samples)
+            .color_blend_state(&blend)
+            .layout(layout)
+            .render_pass(pass.0.raw);
+        // On failure the returned handles are meaningless. Read none of them.
+        let list =
+            unsafe { api.create_graphics_pipelines(vk::PipelineCache::null(), &[create], None) }
+                .map_err(|(_, result)| result)
+                .named("vkCreateGraphicsPipelines")?;
+        inner.raw = list[0];
+        Ok(Self(Rc::new(inner)))
+    }
+}
+
+pub(crate) struct TimestampsInner {
+    pub raw: vk::QueryPool,
+    device: Rc<DeviceInner>,
+}
+
+impl Drop for TimestampsInner {
+    fn drop(&mut self) {
+        self.device
+            .release(|raw| unsafe { raw.destroy_query_pool(self.raw, None) });
+    }
+}
+
+/// GPU time between two points of a frame.
+pub struct Timestamps(pub(crate) Rc<TimestampsInner>);
+
+impl Timestamps {
+    /// Create the pair of queries. Fails if the queue has no timestamps.
+    pub fn new(device: &Device) -> Result<Self> {
+        if device.0.timestamp_bits == 0 || device.0.timestamp_period <= 0.0 {
+            return Err(Error::Unsupported("timestamps"));
+        }
+        let info = vk::QueryPoolCreateInfo::default()
+            .query_type(vk::QueryType::TIMESTAMP)
+            .query_count(2);
+        let raw =
+            unsafe { device.0.raw.create_query_pool(&info, None) }.named("vkCreateQueryPool")?;
+        Ok(Self(Rc::new(TimestampsInner {
+            raw,
+            device: device.0.clone(),
+        })))
+    }
+
+    /// Valid bits of the counter.
+    pub fn bits(&self) -> u32 {
+        self.0.device.timestamp_bits
+    }
+
+    /// Nanoseconds per tick.
+    pub fn period(&self) -> f64 {
+        f64::from(self.0.device.timestamp_period)
+    }
+
+    /// Nanoseconds measured by the last completed frame. Never waits: a
+    /// missing measurement is an error.
+    pub fn read(&self, frame: &Frame) -> Result<u64> {
+        same(&self.0.device, frame.device())?;
+        let mut ticks = [0u64; 2];
+        unsafe {
+            self.0.device.raw.get_query_pool_results(
+                self.0.raw,
+                0,
+                &mut ticks,
+                vk::QueryResultFlags::TYPE_64,
+            )
+        }
+        .named("vkGetQueryPoolResults")?;
+        Ok(elapsed(ticks[0], ticks[1], self.bits(), self.period()))
+    }
+}
+
+/// The counter may wrap at its advertised width.
+fn elapsed(begin: u64, end: u64, bits: u32, period: f64) -> u64 {
+    let mask = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1 << bits) - 1
+    };
+    ((end.wrapping_sub(begin) & mask) as f64 * period) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elapsed;
+
+    #[test]
+    fn timestamps_wrap() {
+        assert_eq!(elapsed(5, 9, 64, 10.0), 40);
+        assert_eq!(elapsed((1 << 36) - 1, 2, 36, 10.0), 30);
+    }
+}

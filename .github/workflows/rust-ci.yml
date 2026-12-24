@@ -109,6 +109,32 @@ jobs:
           path: output/*/native/release/
           if-no-files-found: error
 
+  # The layer over ash has its own workspace and lock file.
+  vulkan-layer:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report prerequisites
+        run: |
+          echo "${{ github.job }} started" >> "$GITHUB_STEP_SUMMARY"
+          for tool in git rustup; do
+            command -v "$tool" || { echo "Bloqueado - $tool" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install release inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Prepare pinned toolchain
+        working-directory: rust
+        run: |
+          rustc -V || { echo "Bloqueado - rustup" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          rustup target add x86_64-unknown-freebsd
+      - run: bash tools/rust-vulkan.sh host output/vulkan-host
+      - run: bash tools/rust-vulkan.sh release output/vulkan-release
+
   docs:
     runs-on: ubuntu-24.04
     steps:

@@ -14,6 +14,14 @@ title_override=${3:-}
 backend=radv
 candidate=false
 graphics=scene
+engine=cpp
+case "$mode" in
+    radv-present-rust | ps5vk-present-rust | radv-stress-rust | ps5vk-stress-rust)
+        engine=rust
+        mode=${mode%-rust}
+        if [[ $mode == ps5vk-present ]]; then mode=ps5vk-present-4k; fi
+        ;;
+esac
 case "$mode" in
     ps5vk-stress) graphics=stress; candidate=true; backend=ps5vk; title=PPSA99044; mode=present ;;
     radv-stress) graphics=stress; candidate=true; title=PPSA99042; mode=present ;;
@@ -34,7 +42,7 @@ case "$mode" in
     batch) title=PPSA99032 ;;
     batch256) title=PPSA99033; mode=batch ;;
     present) title=PPSA99034 ;;
-    *) echo "Expected ps5vk-stress, radv-stress, radv-present, ps5vk-present, ps5vk-present-4k, radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
+    *) echo "Expected radv-present-rust, ps5vk-present-rust, radv-stress-rust, ps5vk-stress-rust, ps5vk-stress, radv-stress, radv-present, ps5vk-present, ps5vk-present-4k, radv-reference, ps5vk-reference, radv-extensions, ps5vk-extensions, ps5vk-batch256, ps5vk-fill, link, init, query, fill, compare, batch, batch256 or present" >&2; exit 2 ;;
 esac
 if [[ -n $title_override ]]; then
     [[ $title == PPSA99034 && $title_override == PPSA99035 ]] || {
@@ -90,7 +98,7 @@ exec > >(tee "$logs/build.log") 2>&1
 start=$SECONDS
 trap 'echo "exit=$? duration=$((SECONDS-start))s" >>"$manifest"' EXIT
 {
-    echo "Vulkan=$rev Mesa=$mesa_rev C=$sdk_rev RustSDK=$rust_rev (reference) driver=$variant Rust=release title=$title"
+    echo "Vulkan=$rev Mesa=$mesa_rev C=$sdk_rev RustSDK=$rust_rev (reference) driver=$variant Rust=release title=$title engine=$engine"
     rustc -Vv; cargo -V; clang --version; llvm-nm --version; meson --version; ninja --version
 } >"$manifest"
 run() {
@@ -100,7 +108,7 @@ run() {
     echo "exit=$status duration=$(awk -v s="$begin" -v e="$EPOCHREALTIME" 'BEGIN{print e-s}')s" >>"$manifest"
     return "$status"
 }
-git diff --exit-code HEAD -- rust tools/rust-test.sh tools/rust-radv.sh
+git diff --exit-code HEAD -- rust tools/rust-test.sh tools/rust-radv.sh tools/rust-vulkan.sh tools/rust-present.sh
 rustc -V | grep -F 'rustc 1.91.1 '
 clang --version | grep 'version 19'
 llvm-nm --version | grep 'version 19'
@@ -109,6 +117,12 @@ host=$(head -1 "$logs/host.log")
 run bash tools/rust-test.sh release | tee "$logs/release.log"
 release=$(head -1 "$logs/release.log")
 (cd "$release" && sha256sum -c SHA256SUMS)
+rust_app=
+if [[ $engine == rust ]]; then
+    run bash tools/rust-vulkan.sh host "$out/vulkan-host" >"$logs/vulkan-host.log" 2>&1
+    run bash tools/rust-vulkan.sh release "$out/vulkan-release" >"$logs/vulkan-release.log" 2>&1
+    rust_app=$out/vulkan-host/libps5vk_present_rust.a
+fi
 if $candidate; then
     mkdir "$out/headers"
     run git -C "$PS5_MESA_FORK" archive "$mesa_rev" include/vulkan include/vk_video | tar -xC "$out/headers"
@@ -133,7 +147,9 @@ if [[ $mode != link ]]; then
         run ./host-query | tee "$logs/host-query.txt"
     fi
 fi
-if $candidate; then
+if [[ $engine == rust ]]; then
+    cp "$out/vulkan-release/libps5vk_present_rust.a" rust/libps5vk_probe.a
+elif $candidate; then
     cp "$out/consumer/build/ps5/libvkr_reference.a" rust/libps5vk_probe.a
 else
     cp "$release/artifacts/libps5vk_probe.a" rust/
@@ -182,7 +198,7 @@ if [[ $mode != link ]]; then
         elif [[ $mode == present ]]; then
             extra+=(-DRUST_PRESENT "-DPRESENT_TITLE=\"$title\"")
             if [[ $graphics == stress ]]; then extra+=(-DGRAPHICS_STRESS); fi
-            run bash tools/rust-present.sh "$out" "$host" "$rev" "$title" "$graphics"
+            run bash tools/rust-present.sh "$out" "$host" "$rev" "$title" "$graphics" "$rust_app"
             product_code=PS5VKRUST0000009
             if [[ $title == PPSA99035 ]]; then product_code=PS5VKRUST0000010; fi
             label="Rust Present"
@@ -197,7 +213,11 @@ if [[ $mode != link ]]; then
                 fi
             fi
             run sed -i "s/99029/${title#PPSA}/g;s/PS5VKRUST0000004/$product_code/g;s/Rust Query/$label/g" sce_sys/param.json
-            run cp rust/samples/present/main.cpp src/main.cpp
+            if [[ $engine == rust ]]; then
+                run cp rust/samples/present-rust/main.cpp src/main.cpp
+            else
+                run cp rust/samples/present/main.cpp src/main.cpp
+            fi
             run sed -i "s/vk_icdGetInstanceProcAddr/$resolver/g" src/main.cpp
         elif [[ $mode == batch ]]; then
             extra+=(-DCOMPARE_FILL -DRUST_BATCH)
@@ -282,13 +302,21 @@ run "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_li
     build/libSceAgc.so build/libSceAgcDriver.so rust/libps5vk_probe.a \
     "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 llvm-nm --defined-only build/rust-radv.elf >"$logs/after.nm"
-if [[ $mode == query || $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+if [[ $engine == rust ]]; then
+    # The C++ side only hands over the entry point.
+    grep ' U ps5vk_rust_app$' "$logs/init.nm"
+    grep -E ' [tT] ps5vk_rust_app$' "$logs/after.nm" | tee -a "$out/reports/exports.txt"
+    if grep -E ' (vk[A-Z]|vk_)' "$logs/init.nm" | grep -v " U ${resolver}$"; then
+        echo 'Unexpected Vulkan reference in the C++ title' >&2
+        exit 1
+    fi
+elif [[ $mode == query || $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
     for symbol in ps5vk_layout ps5vk_properties ps5vk_families; do
         grep " U $symbol$" "$logs/init.nm"
         grep -E " [tT] $symbol$" "$logs/after.nm" | tee -a "$out/reports/exports.txt"
     done
 fi
-if [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
+if [[ $engine == cpp ]] && [[ $mode == fill || $mode == compare || $mode == batch || $mode == present ]]; then
     if [[ $mode == batch ]]; then
         queue_symbol=ps5vk_queue
         if [[ $title != PPSA99032 ]]; then queue_symbol=ps5vk_queue256; fi
