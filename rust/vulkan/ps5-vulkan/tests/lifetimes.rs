@@ -4,7 +4,7 @@
 use mock_driver::{EXTENT, Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     Contents, Device, Error, Frame, Framebuffer, ImageUse, ImageView, Instance, Output, Pending,
-    Pipeline, PipelineInfo, RenderPass, Surface, Swapchain, SwapchainInfo, vk,
+    Pipeline, PipelineInfo, RenderPass, Surface, Swapchain, SwapchainInfo, Timestamps, vk,
 };
 
 struct Setup {
@@ -33,7 +33,7 @@ fn setup(plan: Plan) -> Setup {
     let device = Device::new(&instance.physical_device().unwrap()).unwrap();
     let surface = Surface::headless(&device).unwrap();
     let chain = Swapchain::new(&device, &surface, &INFO).unwrap();
-    let pass = RenderPass::new(&device, INFO.format.format, Contents::Clear).unwrap();
+    let pass = RenderPass::new(&chain, Contents::Clear).unwrap();
     let info = PipelineInfo {
         vertex: &[1],
         fragment: &[2],
@@ -208,10 +208,51 @@ fn objects_of_two_devices_do_not_mix() {
     let a = setup(Plan::default());
     let other = Device::new(&a.instance.physical_device().unwrap()).unwrap();
     let mixed = Error::Unsupported("objects of different devices");
-    let pass = RenderPass::new(&other, INFO.format.format, Contents::Clear).unwrap();
+    let surface = Surface::headless(&other).unwrap();
+    let chain = Swapchain::new(&other, &surface, &INFO).unwrap();
+    let pass = RenderPass::new(&chain, Contents::Clear).unwrap();
     let view = ImageView::new(&a.chain.image(0).unwrap()).unwrap();
     assert_eq!(Framebuffer::new(&pass, &view).err(), Some(mixed));
     let frame = Frame::new(&other, 4).unwrap();
     let failed = frame.acquire(&a.chain, 0).err().unwrap();
     assert_eq!(failed.error, mixed);
+}
+
+/// Safe functions refuse what the driver would not check.
+#[test]
+fn invalid_arguments_are_refused() {
+    let s = setup(Plan::default());
+    let refused = |info: SwapchainInfo| {
+        let surface = Surface::headless(&s.device).unwrap();
+        Swapchain::new(&s.device, &surface, &info).err()
+    };
+    let mut info = INFO;
+    info.format.format = vk::Format::R32_UINT;
+    assert_eq!(refused(info), Some(Error::Unsupported("swapchain format")));
+    info = INFO;
+    info.usage = vk::ImageUsageFlags::TRANSFER_SRC;
+    assert_eq!(refused(info), Some(Error::Unsupported("swapchain usage")));
+    info = INFO;
+    info.extent.width *= 2;
+    assert_eq!(refused(info), Some(Error::Unsupported("swapchain extent")));
+
+    let empty = Error::Unsupported("empty read-back memory");
+    assert_eq!(Frame::new(&s.device, 0).err(), Some(empty));
+
+    let clock = Timestamps::new(&s.device).unwrap();
+    let frame = submit(&s).wait(0).map_err(|f| f.error).unwrap();
+    let unused = Error::Unsupported("frame without this clock");
+    assert_eq!(clock.read(&frame), Err(unused));
+
+    let other = Surface::headless(&s.device).unwrap();
+    let moved = Error::Unsupported("replacement on another surface");
+    let old = Swapchain::new(&s.device, &other, &INFO).unwrap();
+    assert_eq!(old.recreate(&s.surface, &INFO).err(), Some(moved));
+    drop((clock, frame, other, s));
+    let r = report();
+    assert!(
+        r.live.is_empty() && r.problems.is_empty(),
+        "{:?}",
+        r.problems
+    );
 }

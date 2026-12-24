@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Device, Error, Frame, Result, SwapchainImage,
+    Device, Error, Frame, Result, Swapchain, SwapchainImage,
     device::{DeviceInner, same},
     error::Named,
     surface::SwapchainInner,
@@ -79,8 +79,10 @@ impl Drop for PassInner {
 pub struct RenderPass(pub(crate) Rc<PassInner>);
 
 impl RenderPass {
-    /// Create a pass for images of `format`.
-    pub fn new(device: &Device, format: vk::Format, contents: Contents) -> Result<Self> {
+    /// Create a pass for the images of a swapchain, and of any other with the
+    /// same format. It does not keep the swapchain alive.
+    pub fn new(chain: &Swapchain, contents: Contents) -> Result<Self> {
+        let (device, format) = (&chain.0.device, chain.0.info.format.format);
         let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         let (load, initial) = match contents {
             Contents::Clear => (vk::AttachmentLoadOp::CLEAR, vk::ImageLayout::UNDEFINED),
@@ -103,11 +105,11 @@ impl RenderPass {
             .attachments(&attachments)
             .subpasses(&subpasses);
         let raw =
-            unsafe { device.0.raw.create_render_pass(&info, None) }.named("vkCreateRenderPass")?;
+            unsafe { device.raw.create_render_pass(&info, None) }.named("vkCreateRenderPass")?;
         Ok(Self(Rc::new(PassInner {
             raw,
             format,
-            device: device.0.clone(),
+            device: device.clone(),
         })))
     }
 }
@@ -340,10 +342,12 @@ impl Timestamps {
         f64::from(self.0.device.timestamp_period)
     }
 
-    /// Nanoseconds measured by the last completed frame. Never waits: a
-    /// missing measurement is an error.
+    /// Nanoseconds measured by the last run of `frame`, which must have used
+    /// this clock. Never waits: a missing measurement is an error.
     pub fn read(&self, frame: &Frame) -> Result<u64> {
-        same(&self.0.device, frame.device())?;
+        if !frame.timed_by(&self.0) {
+            return Err(Error::Unsupported("frame without this clock"));
+        }
         let mut ticks = [0u64; 2];
         unsafe {
             self.0.device.raw.get_query_pool_results(

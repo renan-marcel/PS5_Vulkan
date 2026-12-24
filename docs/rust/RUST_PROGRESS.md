@@ -467,7 +467,7 @@ diferença de gravação foi de 13 µs, em `calls256` no ps5vk, onde duas execu�
 em Rust já diferem em 9 µs.
 
 No ps5vk, a mediana do envio em Rust 1 foi 1 ms menor que nas outras três, e a
-espera pela imagem, 0,7 ms maior ou mais. Rust 2 não repetiu isso, e a causa não
+espera pela imagem, ao menos 0,6 ms maior. Rust 2 não repetiu isso, e a causa não
 foi investigada. A segunda execução C++ no RADV foi refeita, porque o console
 recusou a primeira tentativa de abrir o título.
 

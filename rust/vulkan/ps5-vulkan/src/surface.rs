@@ -114,7 +114,7 @@ pub struct SwapchainInfo {
     pub format: vk::SurfaceFormatKHR,
     /// Image size.
     pub extent: vk::Extent2D,
-    /// Image usage.
+    /// Image usage. Must include drawing.
     pub usage: vk::ImageUsageFlags,
     /// Fewest images wanted. The surface may ask for more.
     pub images: u32,
@@ -125,9 +125,9 @@ pub(crate) struct SwapchainInner {
     pub images: Vec<vk::Image>,
     /// One semaphore per image, signaled when it can be shown.
     pub ready: Vec<vk::Semaphore>,
-    info: SwapchainInfo,
+    pub info: SwapchainInfo,
     pub device: Rc<DeviceInner>,
-    _surface: Rc<SurfaceInner>,
+    surface: Rc<SurfaceInner>,
 }
 
 impl Drop for SwapchainInner {
@@ -156,6 +156,9 @@ impl Swapchain {
     /// Wait for the GPU and create a replacement. The old swapchain cannot
     /// present anymore, and goes away with the last object that uses it.
     pub fn recreate(self, surface: &Surface, info: &SwapchainInfo) -> Result<Self> {
+        if !Rc::ptr_eq(&self.0.surface, &surface.0) {
+            return Err(Error::Unsupported("replacement on another surface"));
+        }
         let device = Device(self.0.device.clone());
         device.wait_idle()?;
         Self::create(&device, surface, info, self.0.raw)
@@ -170,6 +173,14 @@ impl Swapchain {
         if !surface.supported(device)? {
             return Err(Error::Unsupported("presentation queue"));
         }
+        let format = info.format;
+        let offered = surface.formats(device)?;
+        if !offered
+            .iter()
+            .any(|f| f.format == format.format && f.color_space == format.color_space)
+        {
+            return Err(Error::Unsupported("swapchain format"));
+        }
         let caps = surface.capabilities(device)?;
         let vk::Extent2D { width, height } = info.extent;
         let fits = caps.min_image_extent.width <= width
@@ -180,7 +191,8 @@ impl Swapchain {
         if !fits {
             return Err(Error::Unsupported("swapchain extent"));
         }
-        if !caps.supported_usage_flags.contains(info.usage)
+        if !info.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            || !caps.supported_usage_flags.contains(info.usage)
             || !caps
                 .supported_transforms
                 .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
@@ -217,7 +229,7 @@ impl Swapchain {
             ready: Vec::new(),
             info: *info,
             device: device.0.clone(),
-            _surface: surface.0.clone(),
+            surface: surface.0.clone(),
         };
         inner.images =
             unsafe { api.swapchain.get_swapchain_images(raw) }.named("vkGetSwapchainImagesKHR")?;

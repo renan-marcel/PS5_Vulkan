@@ -226,8 +226,8 @@ impl<'a> Scene<'a> {
             self.replaced,
             swapchain.len()
         );
-        let pass = RenderPass::new(self.device, FORMAT.format, Contents::Clear)?;
-        let panel = RenderPass::new(self.device, FORMAT.format, Contents::Keep)?;
+        let pass = RenderPass::new(&swapchain, Contents::Clear)?;
+        let panel = RenderPass::new(&swapchain, Contents::Keep)?;
         let shaders = self.settings.shaders;
         let mut push_stages = vk::ShaderStageFlags::FRAGMENT;
         if self.settings.stress {

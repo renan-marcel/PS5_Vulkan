@@ -4,6 +4,7 @@ use crate::{
     Device, Error, Framebuffer, Pipeline, RenderPass, Result, Swapchain, Timestamps,
     device::{DeviceInner, same},
     error::Named,
+    pipeline::TimestampsInner,
     surface::SwapchainInner,
 };
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
@@ -38,6 +39,8 @@ struct Inner {
     index: u32,
     suboptimal: bool,
     presented: bool,
+    /// The clock of the current or last run.
+    clock: Option<Rc<TimestampsInner>>,
     keep: Vec<Rc<dyn Keep>>,
 }
 
@@ -141,6 +144,9 @@ pub struct Pending(Box<Inner>);
 impl Frame {
     /// Create a frame with room to read back `words` 32-bit words.
     pub fn new(device: &Device, words: usize) -> Result<Self> {
+        if words == 0 {
+            return Err(Error::Unsupported("empty read-back memory"));
+        }
         let api = &device.0.raw;
         // Owned from the start, so an error below releases what exists.
         let mut inner = Box::new(Inner {
@@ -158,6 +164,7 @@ impl Frame {
             index: 0,
             suboptimal: false,
             presented: false,
+            clock: None,
             keep: Vec::with_capacity(16),
         });
         let size = words as u64 * 4;
@@ -198,8 +205,8 @@ impl Frame {
         Ok(Self(inner))
     }
 
-    pub(crate) fn device(&self) -> &Rc<DeviceInner> {
-        &self.0.device
+    pub(crate) fn timed_by(&self, clock: &Rc<TimestampsInner>) -> bool {
+        matches!(&self.0.clock, Some(used) if Rc::ptr_eq(used, clock))
     }
 
     /// What the last completed frame copied.
@@ -234,6 +241,7 @@ impl Frame {
                 inner.index = index;
                 inner.suboptimal = suboptimal;
                 inner.presented = false;
+                inner.clock = None;
                 Ok(Acquired(self.0))
             }
             Err(error) => Err(Failed { frame: self, error }),
@@ -330,7 +338,7 @@ impl Recording {
     /// # Safety
     /// Outside a render pass, with `timestamps` of the same device, once per frame.
     pub unsafe fn start_clock(&mut self, timestamps: &Timestamps) {
-        self.0.keep.push(timestamps.0.clone());
+        self.0.clock = Some(timestamps.0.clone());
         let (api, commands) = self.api();
         unsafe {
             api.cmd_reset_query_pool(commands, timestamps.0.raw, 0, 2);
