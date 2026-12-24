@@ -410,6 +410,12 @@ impl Pipeline {
             push_stages: vk::ShaderStageFlags::empty(),
         })))
     }
+
+    /// The Vulkan handle, for commands of [`Device::run`]. It lives as long as
+    /// the pipeline.
+    pub fn raw(&self) -> vk::Pipeline {
+        self.0.raw
+    }
 }
 
 pub(crate) struct TimestampsInner {
