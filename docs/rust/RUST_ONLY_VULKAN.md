@@ -1,6 +1,8 @@
 # Vulkan somente em Rust · desenho
 
-Estado: proposta para aprovação. Nada deste documento foi implementado.
+Estado: implementado e executado no PS5 com os dois drivers. Veja o
+[registro de hardware](RUST_PROGRESS.md#2026-12-24--vulkan-somente-em-rust) e a
+seção [Como ficou](#como-ficou), com as diferenças em relação a esta proposta.
 
 ## Objetivo
 
@@ -149,6 +151,35 @@ fronteira C: o perfil usa `abort`.
 a até 1% da versão C++, e a de gravação, a até 10 µs. Fora disso, a causa é
 investigada antes do merge. O tempo de GPU da rodada C++ repetida mostra a
 variação normal do console.
+
+## Como ficou
+
+- **Crates.** `present` é uma biblioteca comum, para que os testes rodem no PC.
+  A `staticlib` com alocador e ponto de entrada C fica em
+  `rust/vulkan/title`. O driver simulado fica em `rust/vulkan/mock-driver`.
+- **Etapas do quadro.** São cinco tipos, contando `Frame`, e não três. `Acquired`
+  e `Recorded` separam a espera pela imagem e o envio, para medir as mesmas
+  fases do teste C++.
+
+  ```text
+  Frame -acquire-> Acquired -begin-> Recording -finish-> Recorded -submit-> Pending -wait-> Frame
+  ```
+
+- **Retenção.** Vale para a instância inteira. Também ocorre quando um quadro
+  com imagem adquirida é descartado sem envio, porque o driver ainda vai
+  sinalizar o semáforo.
+- **`rust_eh_personality`.** A `alloc` pré-compilada cita essa função. O título a
+  define, e ela nunca é chamada, porque um pânico encerra o processo.
+- **Troca da swapchain.** A versão Rust mantém o buffer de leitura e a
+  sincronização do quadro. A C++ recria tudo. Os tempos de `gfx-replace` das
+  duas não são comparáveis.
+
+Para verificar e compilar só essa parte:
+
+```bash
+bash tools/rust-vulkan.sh host /tmp/vulkan-host
+bash tools/rust-vulkan.sh release /tmp/vulkan-release
+```
 
 ## Ordem de trabalho
 

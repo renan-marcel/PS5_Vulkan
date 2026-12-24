@@ -9,6 +9,7 @@ mesmo PR e separa o cache por alvo, variante, toolchain e lockfile.
 | --- | --- | --- |
 | host-checks | fmt, Clippy, testes unitários, ligação C, callback e três falhas injetadas | ABI Linux |
 | cross-build | build locked, cabeçalhos ELF FreeBSD x86-64, exports e filtro de símbolos de host | Inspeção estática sem ligação ao título |
+| vulkan-layer | fmt, Clippy, testes com driver simulado e exemplos que não podem compilar, build e símbolos do alvo | Sem lavapipe nem ligação ao título |
 | docs | cargo doc do workspace sem dependências | Não executa exemplos |
 | native-unaffected | tenta make e make test sem Cargo nem rustc no PATH | Depende do SDK C e do cabeçalho PSBC instalado |
 

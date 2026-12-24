@@ -433,3 +433,59 @@ de validação do Vulkan terminaram sem erros.
 | PPSA99042 | comum | `3592827457a9120fb6f3c747dd6473cdbadae1b1facd4807a2bdf7508337964f` | `1f54a5011e72ad89cbe57ab820fe70c4602e7ff63e347603033cc09715acad92` |
 | PPSA99044 | carga | `a1d91860b9f9bd1af163962ab67b05d46daca819cb41c2da2e2f8ef72cff35d3` | `e30f6156e37c379edf50b8b8dd6b0b43e83b2a9e808d4f013c5a307ce7526ddd` |
 | PPSA99042 | carga | `698ff4cdc6c5f0c487b16ec8b18393ef000b22fea30637247925a0afdf52018a` | `132a74a3b2290d78bc09ebf628f6ee6237dc75326c9caa17c869dcc10456a489` |
+
+## 2026-12-24 — Vulkan somente em Rust
+
+A revisão `3c406a63c0d86a7f3d40f8e4a7fcc819bd32300d` repete o teste de
+apresentação e o de carga com todas as chamadas Vulkan em Rust, sobre a `ash`
+0.38.0 e uma [camada de posse](RUST_ONLY_VULKAN.md). SDK v1.7.1, Mesa 1ba9874f e
+PS5 no firmware 13.60. Os drivers e o teste C++ não mudaram.
+
+| Título e driver | Modo | Média de FPS | Pior janela | Painel final |
+| --- | --- | ---: | ---: | --- |
+| PPSA99044 ps5vk | 4K, 600 quadros | 60,048 | 59,936 | 60 FPS |
+| PPSA99042 RADV debug | 1080p, 600 quadros | 60,044 | 59,937 | 60 FPS |
+
+As quatro baterias de carga em Rust completaram 3.000 quadros, 9.000
+verificações de pixel, cinco trocas de swapchain e cinco painéis cada, com
+encerramento limpo.
+
+A comparação usa a versão C++ 1d463a0. As versões rodaram na mesma sessão, na
+ordem Rust, C++, Rust, C++. Medianas em µs da rodada combinada fixa, com 600
+quadros por execução:
+
+| Driver | Medida | Rust 1 | C++ 1 | Rust 2 | C++ 2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ps5vk | GPU | 12410,3 | 12408,7 | 12408,7 | 12410,4 |
+| ps5vk | Gravação | 152,6 | 151,2 | 149,9 | 152,9 |
+| RADV debug | GPU | 3048,7 | 3047,8 | 3046,5 | 3051,0 |
+| RADV debug | Gravação | 92,1 | 93,0 | 91,6 | 93,0 |
+
+A GPU difere no máximo 0,15% e a gravação, 3 µs, a mesma ordem da variação
+entre repetições. O critério era 1% e 10 µs. Nas outras cargas, a maior
+diferença de gravação foi de 13 µs, em `calls256` no ps5vk, onde duas execuções
+em Rust já diferem em 9 µs.
+
+No ps5vk, a mediana do envio em Rust 1 foi 1 ms menor que nas outras três, e a
+espera pela imagem, 0,7 ms maior ou mais. Rust 2 não repetiu isso, e a causa não
+foi investigada. A segunda execução C++ no RADV foi refeita, porque o console
+recusou a primeira tentativa de abrir o título.
+
+No host passaram as dez rodadas de `rust-regression.sh`, agora com as duas
+versões, `make test` e as cenas comum e de carga em lavapipe. A camada de
+validação não emitiu mensagens nas duas cenas, e a comum também passou com a
+validação de sincronização. Os testes com o driver simulado falham cada chamada
+de uma execução curta, uma por vez. O `make lint` local com clang-format 19
+continua acusando só `src/diagnostics.cpp`.
+
+RADV release e PPSA99043 ficaram fora desta validação. Uma captura da TV mostrou
+a cena e o contador no ps5vk, parcialmente cobertos pelo navegador do console.
+
+| Título | Modo | SHA-256 do executável | SHA-256 do log |
+| --- | --- | --- | --- |
+| PPSA99044 | comum | `ce78ac3c54c55a7704bca0f75df31bd912309d5ac509d51f7adedb7f124b8868` | `6f5221b575f555142b89afd24a4a5bfe684c208da73c82ce293e8c3c2d21b105` |
+| PPSA99042 | comum | `b7668dc27073004a3215217e6a9d2c0d45925ddf2ec43c2f8d617f2f41449a13` | `cfa2594da924bdd4576e3afe029262dcb752fe282bd326c22720f0129312dc77` |
+| PPSA99044 | carga, Rust 1 | `e023bf44bf4c4d5f7dd2342c2c8e45d5785ee4a107df6f27b5e05de10aad792f` | `97d7b08a2ce4b0097701a54d2883153acf29f06eb850155e63c5bc455a02bd13` |
+| PPSA99044 | carga, Rust 2 | o mesmo | `b7cb4b1a7b7bd8c0d89ba507fd7d6a14348a44fcd59ff35ffe12ec15d5b12db0` |
+| PPSA99042 | carga, Rust 1 | `6c8decb87618eac0f1d8f2bf034fae2ed4a85224f0af7440970e8d56e55a1d7d` | `c97d0ac3888f4280e577d19c68182fee6af114c35b92612a10d0d52f105191dd` |
+| PPSA99042 | carga, Rust 2 | o mesmo | `e8b290f27deeb4e2f3970ade1b5a50e4643ab3bb3c92ec5d03f198d4750d31d0` |
