@@ -274,6 +274,46 @@ fn specialization<'a>(
         .data(bytes)
 }
 
+/// Load these shaders while `create` makes a pipeline of them.
+///
+/// # Safety
+/// The code must be valid SPIR-V for this device.
+pub(crate) unsafe fn with_stages<T>(
+    device: &DeviceInner,
+    shaders: &[Stage<'_>],
+    create: impl FnOnce(&[vk::PipelineShaderStageCreateInfo<'_>]) -> T,
+) -> Result<T> {
+    let mut modules = Vec::with_capacity(shaders.len());
+    for shader in shaders {
+        modules.push(unsafe { Shader::new(device, shader.code) }?);
+    }
+    let entries: Vec<_> = shaders.iter().map(|s| entries(s.constants)).collect();
+    let constants: Vec<_> = (shaders.iter().zip(&entries))
+        .map(|(shader, entries)| specialization(shader.constants, entries))
+        .collect();
+    let stages: Vec<_> = (shaders.iter().zip(&modules).zip(&constants))
+        .map(|((shader, module), constants)| {
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(shader.stage)
+                .module(module.raw)
+                .name(c"main")
+                .specialization_info(constants)
+        })
+        .collect();
+    Ok(create(&stages))
+}
+
+impl PipelineInner {
+    pub fn new(raw: vk::Pipeline, point: vk::PipelineBindPoint, layout: &PipelineLayout) -> Self {
+        Self {
+            raw,
+            point,
+            layout: layout.0.clone(),
+            push_stages: vk::ShaderStageFlags::empty(),
+        }
+    }
+}
+
 impl Object for Pipeline {
     fn hold(&self) -> Held {
         Held(self.0.clone())
@@ -371,35 +411,20 @@ impl Pipeline {
             same(device, cache.device())?;
         }
         let cache = cache.map_or(vk::PipelineCache::null(), PipelineCache::raw);
-        let api = &device.raw;
-        let mut modules = Vec::with_capacity(shaders.len());
-        for shader in shaders {
-            modules.push(unsafe { Shader::new(device, shader.code) }?);
-        }
-        let entries: Vec<_> = shaders.iter().map(|s| entries(s.constants)).collect();
-        let constants: Vec<_> = (shaders.iter().zip(&entries))
-            .map(|(shader, entries)| specialization(shader.constants, entries))
-            .collect();
-        let stages: Vec<_> = (shaders.iter().zip(&modules).zip(&constants))
-            .map(|((shader, module), constants)| {
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(shader.stage)
-                    .module(module.raw)
-                    .name(c"main")
-                    .specialization_info(constants)
-            })
-            .collect();
-        let create = info.stages(&stages).layout(layout.0.raw);
-        // On failure the returned handles are meaningless. Read none of them.
-        let list = unsafe { api.create_graphics_pipelines(cache, &[create], None) }
-            .map_err(|(_, result)| result)
-            .named("vkCreateGraphicsPipelines")?;
-        Ok(Self(Rc::new(PipelineInner {
-            raw: list[0],
-            point: vk::PipelineBindPoint::GRAPHICS,
-            layout: layout.0.clone(),
-            push_stages: vk::ShaderStageFlags::empty(),
-        })))
+        let create = |stages: &[vk::PipelineShaderStageCreateInfo<'_>]| {
+            let create = info.stages(stages).layout(layout.0.raw);
+            // On failure the returned handles are meaningless. Read none of them.
+            unsafe { (device.raw).create_graphics_pipelines(cache, &[create], None) }
+                .map_err(|(_, result)| result)
+                .named("vkCreateGraphicsPipelines")
+        };
+        let list = unsafe { with_stages(device, shaders, create) }??;
+        let point = vk::PipelineBindPoint::GRAPHICS;
+        Ok(Self(Rc::new(PipelineInner::new(list[0], point, layout))))
+    }
+
+    pub(crate) fn device(&self) -> &DeviceInner {
+        &self.0.layout.device
     }
 
     /// Compile a compute pipeline.
@@ -426,12 +451,8 @@ impl Pipeline {
         }
         .map_err(|(_, result)| result)
         .named("vkCreateComputePipelines")?;
-        Ok(Self(Rc::new(PipelineInner {
-            raw: list[0],
-            point: vk::PipelineBindPoint::COMPUTE,
-            layout: layout.0.clone(),
-            push_stages: vk::ShaderStageFlags::empty(),
-        })))
+        let point = vk::PipelineBindPoint::COMPUTE;
+        Ok(Self(Rc::new(PipelineInner::new(list[0], point, layout))))
     }
 
     /// The Vulkan handle, for commands of [`Device::run`]. It lives as long as
