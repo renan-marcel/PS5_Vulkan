@@ -136,7 +136,7 @@ impl Device {
         if let Some(name) = names().find(|name| !has(&available, name)) {
             return Err(Error::MissingExtension(name));
         }
-        let memory = unsafe { api.get_physical_device_memory_properties(physical.raw) };
+        let memory = physical.memory_kinds();
         let types = |wanted| {
             (memory.memory_types_as_slice().iter().enumerate())
                 .filter(|(_, kind)| kind.property_flags.contains(wanted))
