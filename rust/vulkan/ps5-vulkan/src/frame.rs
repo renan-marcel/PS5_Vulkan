@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Device, Error, Framebuffer, Object, Pipeline, RenderPass, Result, Sheet, Swapchain, Timestamps,
+    Device, Error, Framebuffer, Held, Object, Pipeline, RenderPass, Result, Sheet, Swapchain,
+    Timestamps,
     device::{DeviceInner, same},
     error::Named,
     pipeline::TimestampsInner,
@@ -358,6 +359,14 @@ impl Recording {
     /// Keep an object alive until the GPU finishes the frame.
     pub fn keep(&mut self, object: &impl Object) {
         self.0.keep.push(object.hold().0);
+    }
+
+    pub(crate) fn hold(&mut self, held: Held) {
+        self.0.keep.push(held.0);
+    }
+
+    pub(crate) fn device(&self) -> &Rc<DeviceInner> {
+        &self.0.device
     }
 
     /// Start the measurement and time the point before the next commands.
