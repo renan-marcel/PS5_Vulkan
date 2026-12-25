@@ -42,6 +42,12 @@ impl Sheet {
         Ok(Self(Rc::new(inner)))
     }
 
+    /// The Vulkan handle, for commands of [`Device::run`]. It lives as long as
+    /// the sheet.
+    pub fn raw(&self) -> vk::CommandBuffer {
+        self.0.commands
+    }
+
     /// Take the pen to write the sheet again. Fails while a frame that plays it
     /// is not known to be finished.
     pub fn pen(&mut self) -> Result<Pen> {
