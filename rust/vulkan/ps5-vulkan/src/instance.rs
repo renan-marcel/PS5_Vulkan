@@ -165,6 +165,13 @@ impl PhysicalDevice {
         unsafe { self.instance.raw.get_physical_device_properties(self.raw) }
     }
 
+    /// Fill in the structures chained to `out`. Those of extensions that the driver
+    /// lacks stay as they are.
+    pub fn more_properties(&self, out: &mut vk::PhysicalDeviceProperties2<'_>) {
+        let api = &self.instance.raw;
+        unsafe { api.get_physical_device_properties2(self.raw, out) };
+    }
+
     /// Its heaps and types of memory.
     pub fn memory_kinds(&self) -> vk::PhysicalDeviceMemoryProperties {
         let api = &self.instance.raw;

@@ -39,8 +39,9 @@ pub use pipeline::{
     Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage, Timestamps,
 };
 pub use resource::{
-    Binding, Block, Buffer, DescriptorLayout, DescriptorSet, Find, Held, Image, ImageInfo,
-    ImagePart, Needs, Object, PipelineLayout, Place, Role, Sampler, Slot, level_extent, levels,
+    Binding, Block, Buffer, DescriptorLayout, DescriptorSet, DescriptorSets, Find, Held, Image,
+    ImageInfo, ImagePart, Needs, Object, PipelineLayout, Place, Role, Sampler, Slot, level_extent,
+    levels,
 };
 pub use sheet::{Pen, Sheet};
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
@@ -55,6 +56,7 @@ pub mod required {
         c"vkDestroyInstance",
         c"vkEnumeratePhysicalDevices",
         c"vkGetPhysicalDeviceProperties",
+        c"vkGetPhysicalDeviceProperties2",
         c"vkGetPhysicalDeviceFeatures2",
         c"vkGetPhysicalDeviceFormatProperties",
         c"vkGetPhysicalDeviceQueueFamilyProperties",
