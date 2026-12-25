@@ -165,6 +165,12 @@ impl PhysicalDevice {
         unsafe { self.instance.raw.get_physical_device_properties(self.raw) }
     }
 
+    /// Its heaps and types of memory.
+    pub fn memory_kinds(&self) -> vk::PhysicalDeviceMemoryProperties {
+        let api = &self.instance.raw;
+        unsafe { api.get_physical_device_memory_properties(self.raw) }
+    }
+
     /// Fill in the supported features, including the structures chained to `out`.
     pub fn features(&self, out: &mut vk::PhysicalDeviceFeatures2<'_>) {
         let api = &self.instance.raw;

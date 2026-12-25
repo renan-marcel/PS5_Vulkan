@@ -538,8 +538,11 @@ unsafe extern "system" fn memory_properties(
 ) {
     let mut memory = vk::PhysicalDeviceMemoryProperties {
         memory_type_count: 2,
+        memory_heap_count: 1,
         ..Default::default()
     };
+    memory.memory_heaps[0].size = 4 << 30;
+    memory.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
     memory.memory_types[0].property_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
     memory.memory_types[1].property_flags =
         vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
@@ -1342,6 +1345,33 @@ unsafe extern "system" fn cmd_draw_indexed(
 ) {
 }
 
+unsafe extern "system" fn cmd_fill_buffer(
+    _: vk::CommandBuffer,
+    buffer: vk::Buffer,
+    _: u64,
+    _: u64,
+    _: u32,
+) {
+    with(|s| {
+        s.check("fill", buffer.as_raw(), "Buffer");
+        s.used.push(buffer.as_raw());
+    });
+}
+
+unsafe extern "system" fn cmd_clear_color_image(
+    _: vk::CommandBuffer,
+    image: vk::Image,
+    _: vk::ImageLayout,
+    _: *const vk::ClearColorValue,
+    _: u32,
+    _: *const vk::ImageSubresourceRange,
+) {
+    with(|s| {
+        s.check("clear", image.as_raw(), "Image");
+        s.used.push(image.as_raw());
+    });
+}
+
 unsafe extern "system" fn cmd_copy_buffer(
     _: vk::CommandBuffer,
     from: vk::Buffer,
@@ -1886,6 +1916,8 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCmdBindIndexBuffer" PFN_vkCmdBindIndexBuffer cmd_bind_index_buffer;
         b"vkCmdBindDescriptorSets" PFN_vkCmdBindDescriptorSets cmd_bind_descriptor_sets;
         b"vkCmdDrawIndexed" PFN_vkCmdDrawIndexed cmd_draw_indexed;
+        b"vkCmdFillBuffer" PFN_vkCmdFillBuffer cmd_fill_buffer;
+        b"vkCmdClearColorImage" PFN_vkCmdClearColorImage cmd_clear_color_image;
         b"vkCmdCopyBuffer" PFN_vkCmdCopyBuffer cmd_copy_buffer;
         b"vkCmdCopyBufferToImage" PFN_vkCmdCopyBufferToImage cmd_copy_buffer_to_image;
         b"vkCmdBlitImage" PFN_vkCmdBlitImage cmd_blit_image;

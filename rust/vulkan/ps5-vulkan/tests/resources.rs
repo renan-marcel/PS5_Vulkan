@@ -3,9 +3,9 @@
 //! Buffers, images and descriptors, against the simulated driver.
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
-    AccelerationStructure, Binding, Buffer, DescriptorLayout, DescriptorSet, Device, Error, Image,
-    ImageInfo, ImagePart, Instance, Output, Pipeline, PipelineLayout, Place, Role, Sampler, Slot,
-    Stage, level_extent, vk,
+    AccelerationStructure, Binding, Block, Buffer, DescriptorLayout, DescriptorSet, Device, Error,
+    Image, ImageInfo, ImagePart, Instance, Output, Pipeline, PipelineLayout, Place, Role, Sampler,
+    Slot, Stage, level_extent, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -549,4 +549,88 @@ fn shared_memory_is_checked() {
     drop(device);
     drop(instance);
     assert!(report().live.is_empty());
+}
+
+fn blocks(device: &Device) -> Result<(), Error> {
+    let usage = vk::BufferUsageFlags::STORAGE_BUFFER;
+    let block = Block::new(device, 2048, !0, Place::Device)?;
+    let mut seen = 0;
+    let first = unsafe {
+        Buffer::placed(device, 300, usage, Place::Device, &mut |needs| {
+            seen = needs.size;
+            Ok(Some((block.clone(), 0)))
+        })
+    }?;
+    assert_eq!(seen, 512);
+    let spot = Some((block.clone(), 512));
+    let image = unsafe { Image::placed(device, &TEXTURE, &mut |_| Ok(spot.clone())) }?;
+    // Its own memory, when nothing else is found.
+    let alone = unsafe { Buffer::placed(device, 300, usage, Place::Device, &mut |_| Ok(None)) }?;
+    assert_eq!(device.memory().allocations, 2);
+    // Outside, not aligned, and in memory that the CPU cannot write.
+    for (offset, place) in [
+        (2048, Place::Device),
+        (u64::MAX, Place::Device),
+        (1100, Place::Device),
+        (1024, Place::Host),
+    ] {
+        let mut find = |_: &_| Ok(Some((block.clone(), offset)));
+        let wrong = unsafe { Buffer::placed(device, 300, usage, place, &mut find) };
+        match wrong.err() {
+            Some(Error::Unsupported(_)) => {}
+            // The failure that this run is about.
+            Some(error) => return Err(error),
+            None => panic!("{offset} was accepted"),
+        }
+    }
+    // What is in the block keeps it.
+    drop((block, spot, alone));
+    assert_eq!(device.memory().bytes, 2048);
+    drop(first);
+    assert_eq!(device.memory().allocations, 1);
+    drop(image);
+    assert_eq!(device.memory().allocations, 0);
+    // Memory for the CPU is mapped once, for all of it.
+    let block = Block::new(device, 1024, !0, Place::Host)?;
+    let one = |offset| unsafe {
+        let mut find = |_: &_| Ok(Some((block.clone(), offset)));
+        Buffer::placed(device, 100, usage, Place::Host, &mut find)
+    };
+    let (left, right) = (one(0)?, one(256)?);
+    unsafe {
+        left.write(0, &[1; 100])?;
+        right.write(0, &[2; 100])?;
+        assert!(left.write(1, &[1; 100]).is_err());
+        let mut found = [0; 100];
+        left.read(0, &mut found)?;
+        assert_eq!(found, [1; 100]);
+    }
+    Ok(())
+}
+
+#[test]
+fn objects_share_a_block() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    let start = report().calls.len();
+    blocks(&device).unwrap();
+    let calls = report().calls.len();
+    assert!(Block::new(&device, 0, !0, Place::Device).is_err());
+    assert!(Block::new(&device, 64, 0, Place::Device).is_err());
+    drop((device, instance));
+    let end = report();
+    assert!(end.problems.is_empty(), "{:?}", end.problems);
+    assert!(end.live.is_empty(), "{:?}", end.live);
+    // Any call may fail, and leaves nothing behind.
+    for at in start..calls {
+        let plan = Plan {
+            fail: Some((at, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
+            ..Plan::default()
+        };
+        let (instance, device) = self::device(plan).unwrap();
+        assert!(blocks(&device).is_err());
+        assert_eq!(device.memory().allocations, 0);
+        drop((device, instance));
+        let end = report();
+        assert!(end.problems.is_empty() && end.live.is_empty(), "{at}");
+    }
 }

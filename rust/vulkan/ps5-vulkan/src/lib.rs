@@ -35,8 +35,8 @@ pub use pipeline::{
     Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage, Timestamps,
 };
 pub use resource::{
-    Binding, Buffer, DescriptorLayout, DescriptorSet, Held, Image, ImageInfo, ImagePart, Object,
-    PipelineLayout, Place, Role, Sampler, Slot, level_extent, levels,
+    Binding, Block, Buffer, DescriptorLayout, DescriptorSet, Find, Held, Image, ImageInfo,
+    ImagePart, Needs, Object, PipelineLayout, Place, Role, Sampler, Slot, level_extent, levels,
 };
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
 
@@ -98,6 +98,7 @@ pub mod required {
         c"vkCreateBuffer",
         c"vkDestroyBuffer",
         c"vkGetBufferMemoryRequirements",
+        c"vkGetBufferMemoryRequirements2",
         c"vkAllocateMemory",
         c"vkFreeMemory",
         c"vkBindBufferMemory",
@@ -105,7 +106,7 @@ pub mod required {
         c"vkUnmapMemory",
         c"vkCreateImage",
         c"vkDestroyImage",
-        c"vkGetImageMemoryRequirements",
+        c"vkGetImageMemoryRequirements2",
         c"vkBindImageMemory",
         c"vkCreateSampler",
         c"vkDestroySampler",

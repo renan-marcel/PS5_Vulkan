@@ -28,7 +28,7 @@ macro_rules! objects {
         }
     )*};
 }
-objects! { Buffer Image ImagePart Sampler DescriptorLayout DescriptorSet PipelineLayout }
+objects! { Block Buffer Image ImagePart Sampler DescriptorLayout DescriptorSet PipelineLayout }
 
 /// Who writes and reads the memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,26 +39,159 @@ pub enum Place {
     Device,
 }
 
-unsafe fn allocate(
-    device: &DeviceInner,
-    needs: vk::MemoryRequirements,
-    place: Place,
-    address: bool,
-) -> Result<vk::DeviceMemory> {
+/// The first memory type of `allowed` that fits.
+fn choose(device: &DeviceInner, allowed: u32, place: Place) -> Result<u32> {
     let types = match place {
-        Place::Host => needs.memory_type_bits & device.host_types,
+        Place::Host => allowed & device.host_types,
         // Device memory is a preference. Any allowed type works.
-        Place::Device => match needs.memory_type_bits & device.local_types {
-            0 => needs.memory_type_bits,
+        Place::Device => match allowed & device.local_types {
+            0 => allowed,
             local => local,
         },
     };
-    if types == 0 {
-        return Err(Error::Unsupported("memory type"));
+    match types {
+        0 => Err(Error::Unsupported("memory type")),
+        _ => Ok(types.trailing_zeros()),
     }
+}
+
+/// What the memory of a buffer or an image must be like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Needs {
+    /// Bytes.
+    pub size: u64,
+    /// The first byte is a multiple of this.
+    pub alignment: u64,
+    /// One bit for each memory type that works.
+    pub types: u32,
+    /// The driver wants memory for this object alone.
+    pub alone: bool,
+    /// It also refuses any other.
+    pub must: bool,
+}
+
+impl Needs {
+    fn new(needs: vk::MemoryRequirements, own: vk::MemoryDedicatedRequirements<'_>) -> Self {
+        let must = own.requires_dedicated_allocation == vk::TRUE;
+        Self {
+            size: needs.size,
+            alignment: needs.alignment,
+            types: needs.memory_type_bits,
+            alone: must || own.prefers_dedicated_allocation == vk::TRUE,
+            must,
+        }
+    }
+}
+
+struct BlockInner {
+    raw: vk::DeviceMemory,
+    bytes: u64,
+    /// Number of its memory type.
+    kind: u32,
+    mapped: *mut u8,
+    device: Rc<DeviceInner>,
+}
+
+impl Drop for BlockInner {
+    fn drop(&mut self) {
+        self.device.release(|raw| unsafe {
+            if !self.mapped.is_null() {
+                raw.unmap_memory(self.raw);
+            }
+            self.device.free(self.raw, self.bytes);
+        });
+    }
+}
+
+/// Memory for several buffers and images. Each of them keeps it alive.
+#[derive(Clone)]
+pub struct Block(Rc<BlockInner>);
+
+impl Block {
+    /// Take `size` bytes of a memory type that `types` allows, as in [`Needs`].
+    pub fn new(device: &Device, size: u64, types: u32, place: Place) -> Result<Self> {
+        if size == 0 {
+            return Err(Error::Unsupported("empty memory"));
+        }
+        let kind = choose(&device.0, types, place)?;
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(size)
+            .memory_type_index(kind);
+        let api = &device.0.raw;
+        let raw = unsafe { api.allocate_memory(&info, None) }.named("vkAllocateMemory")?;
+        device.0.took(size);
+        // Owned from here on, so an error below releases it.
+        let mut inner = BlockInner {
+            raw,
+            bytes: size,
+            kind,
+            mapped: core::ptr::null_mut(),
+            device: device.0.clone(),
+        };
+        if place == Place::Host {
+            // Memory is mapped once, for everything in it.
+            let flags = vk::MemoryMapFlags::empty();
+            inner.mapped = unsafe { api.map_memory(raw, 0, size, flags) }
+                .named("vkMapMemory")?
+                .cast();
+            if inner.mapped.is_null() {
+                return Err(Error::Unsupported("memory mapping"));
+            }
+        }
+        Ok(Self(Rc::new(inner)))
+    }
+
+    /// Size in bytes.
+    pub fn size(&self) -> u64 {
+        self.0.bytes
+    }
+
+    /// Whether an object with these needs may use its memory type.
+    pub fn suits(&self, needs: &Needs) -> bool {
+        !needs.must && needs.types & (1 << self.0.kind) != 0
+    }
+
+    fn holds(&self, device: &Device, needs: &Needs, offset: u64) -> Result<()> {
+        let end = offset.checked_add(needs.size);
+        let fits = end.is_some_and(|end| end <= self.0.bytes);
+        let own = Rc::ptr_eq(&self.0.device, &device.0);
+        match own && fits && self.suits(needs) && offset.is_multiple_of(needs.alignment) {
+            true => Ok(()),
+            false => Err(Error::Unsupported("place in memory")),
+        }
+    }
+}
+
+/// Finds the place of a new object: a block and the first byte in it, or `None`
+/// for memory of its own.
+pub type Find<'a> = &'a mut dyn FnMut(&Needs) -> Result<Option<(Block, u64)>>;
+
+/// A buffer or an image that gets memory of its own.
+#[derive(Clone, Copy)]
+enum Owner {
+    Buffer(vk::Buffer),
+    Image(vk::Image),
+}
+
+unsafe fn allocate(
+    device: &DeviceInner,
+    owner: Owner,
+    needs: &Needs,
+    place: Place,
+    address: bool,
+) -> Result<vk::DeviceMemory> {
+    let mut own = match owner {
+        Owner::Buffer(buffer) => vk::MemoryDedicatedAllocateInfo::default().buffer(buffer),
+        Owner::Image(image) => vk::MemoryDedicatedAllocateInfo::default().image(image),
+    };
     let info = vk::MemoryAllocateInfo::default()
         .allocation_size(needs.size)
-        .memory_type_index(types.trailing_zeros());
+        .memory_type_index(choose(device, needs.types, place)?);
+    let info = if needs.alone {
+        info.push_next(&mut own)
+    } else {
+        info
+    };
     let mut flags =
         vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
     let info = if address {
@@ -73,9 +206,11 @@ unsafe fn allocate(
 
 struct BufferInner {
     raw: vk::Buffer,
+    /// Its own memory, unless it is in a block.
     memory: vk::DeviceMemory,
-    /// Size of the memory.
+    /// Size of its own memory.
     bytes: u64,
+    block: Option<Block>,
     mapped: *mut u8,
     size: usize,
     usage: vk::BufferUsageFlags,
@@ -85,7 +220,7 @@ struct BufferInner {
 impl Drop for BufferInner {
     fn drop(&mut self) {
         self.device.release(|raw| unsafe {
-            if !self.mapped.is_null() {
+            if !self.mapped.is_null() && self.block.is_none() {
                 raw.unmap_memory(self.memory);
             }
             raw.destroy_buffer(self.raw, None);
@@ -96,7 +231,7 @@ impl Drop for BufferInner {
     }
 }
 
-/// A buffer with its own memory.
+/// A buffer, with its own memory unless it was [`placed`](Buffer::placed).
 pub struct Buffer(Rc<BufferInner>);
 
 impl Buffer {
@@ -106,6 +241,22 @@ impl Buffer {
         size: usize,
         usage: vk::BufferUsageFlags,
         place: Place,
+    ) -> Result<Self> {
+        // Nothing shares its memory.
+        unsafe { Self::placed(device, size, usage, place, &mut |_| Ok(None)) }
+    }
+
+    /// Create a buffer in the memory that `find` chooses.
+    ///
+    /// # Safety
+    /// While the buffer lives, no other object may use the bytes that `find`
+    /// gave it. If commands use it, it lives until they are done.
+    pub unsafe fn placed(
+        device: &Device,
+        size: usize,
+        usage: vk::BufferUsageFlags,
+        place: Place,
+        find: Find<'_>,
     ) -> Result<Self> {
         if size == 0 || usage.is_empty() {
             return Err(Error::Unsupported("empty buffer"));
@@ -124,13 +275,33 @@ impl Buffer {
             raw,
             memory: vk::DeviceMemory::null(),
             bytes: 0,
+            block: None,
             mapped: core::ptr::null_mut(),
             size,
             usage,
             device: device.0.clone(),
         };
-        let needs = unsafe { api.get_buffer_memory_requirements(raw) };
-        inner.memory = unsafe { allocate(&device.0, needs, place, address) }?;
+        let mut own = vk::MemoryDedicatedRequirements::default();
+        let mut needs = vk::MemoryRequirements2::default().push_next(&mut own);
+        let info = vk::BufferMemoryRequirementsInfo2::default().buffer(raw);
+        unsafe { api.get_buffer_memory_requirements2(&info, &mut needs) };
+        let needs = Needs::new(needs.memory_requirements, own);
+        if let Some((block, offset)) = find(&needs)? {
+            block.holds(device, &needs, offset)?;
+            if address || (place == Place::Host) == block.0.mapped.is_null() {
+                return Err(Error::Unsupported("buffer in this block"));
+            }
+            unsafe { api.bind_buffer_memory(raw, block.0.raw, offset) }
+                .named("vkBindBufferMemory")?;
+            if !block.0.mapped.is_null() {
+                // Inside the block, which is mapped as a whole.
+                inner.mapped = unsafe { block.0.mapped.add(offset as usize) };
+            }
+            inner.block = Some(block);
+            return Ok(Self(Rc::new(inner)));
+        }
+        let owner = Owner::Buffer(raw);
+        inner.memory = unsafe { allocate(&device.0, owner, &needs, place, address) }?;
         inner.bytes = needs.size;
         unsafe { api.bind_buffer_memory(raw, inner.memory, 0) }.named("vkBindBufferMemory")?;
         if place == Place::Host {
@@ -233,9 +404,11 @@ pub struct ImageInfo {
 
 struct ImageInner {
     raw: vk::Image,
+    /// Its own memory, unless it is in a block.
     memory: vk::DeviceMemory,
-    /// Size of the memory.
+    /// Size of its own memory.
     bytes: u64,
+    block: Option<Block>,
     view: vk::ImageView,
     info: ImageInfo,
     layers: u32,
@@ -256,18 +429,36 @@ impl Drop for ImageInner {
     }
 }
 
-/// A 2D image, an array of them or a cube, with its own memory and a view of all of it.
+/// A 2D image, an array of them or a cube, with a view of all of it. It has its
+/// own memory unless it was [`placed`](Image::placed).
 pub struct Image(Rc<ImageInner>);
 
 impl Image {
     /// Create a 2D image. Its contents and layout are undefined.
     pub fn new(device: &Device, info: &ImageInfo) -> Result<Self> {
-        Self::create(device, info, 1, vk::ImageViewType::TYPE_2D)
+        Self::create(device, info, 1, vk::ImageViewType::TYPE_2D, &mut |_| {
+            Ok(None)
+        })
+    }
+
+    /// Create a 2D image in the memory that `find` chooses.
+    ///
+    /// # Safety
+    /// As for [`Buffer::placed`]. A block with both buffers and images needs
+    /// `bufferImageGranularity` between them.
+    pub unsafe fn placed(device: &Device, info: &ImageInfo, find: Find<'_>) -> Result<Self> {
+        Self::create(device, info, 1, vk::ImageViewType::TYPE_2D, find)
     }
 
     /// Create an array of 2D images.
     pub fn array(device: &Device, info: &ImageInfo, layers: u32) -> Result<Self> {
-        Self::create(device, info, layers, vk::ImageViewType::TYPE_2D_ARRAY)
+        Self::create(
+            device,
+            info,
+            layers,
+            vk::ImageViewType::TYPE_2D_ARRAY,
+            &mut |_| Ok(None),
+        )
     }
 
     /// Create a cube of six square layers, in the order +X, -X, +Y, -Y, +Z, -Z.
@@ -275,7 +466,7 @@ impl Image {
         if info.extent.width != info.extent.height {
             return Err(Error::Unsupported("cube size"));
         }
-        Self::create(device, info, 6, vk::ImageViewType::CUBE)
+        Self::create(device, info, 6, vk::ImageViewType::CUBE, &mut |_| Ok(None))
     }
 
     fn create(
@@ -283,6 +474,7 @@ impl Image {
         info: &ImageInfo,
         layers: u32,
         kind: vk::ImageViewType,
+        find: Find<'_>,
     ) -> Result<Self> {
         let vk::Extent2D { width, height } = info.extent;
         if width == 0 || height == 0 || info.levels == 0 || layers == 0 {
@@ -321,15 +513,32 @@ impl Image {
             raw,
             memory: vk::DeviceMemory::null(),
             bytes: 0,
+            block: None,
             view: vk::ImageView::null(),
             info: *info,
             layers,
             device: device.0.clone(),
         };
-        let needs = unsafe { api.get_image_memory_requirements(raw) };
-        inner.memory = unsafe { allocate(&device.0, needs, Place::Device, false) }?;
-        inner.bytes = needs.size;
-        unsafe { api.bind_image_memory(raw, inner.memory, 0) }.named("vkBindImageMemory")?;
+        let mut own = vk::MemoryDedicatedRequirements::default();
+        let mut needs = vk::MemoryRequirements2::default().push_next(&mut own);
+        let which = vk::ImageMemoryRequirementsInfo2::default().image(raw);
+        unsafe { api.get_image_memory_requirements2(&which, &mut needs) };
+        let needs = Needs::new(needs.memory_requirements, own);
+        let (memory, offset) = match find(&needs)? {
+            Some((block, offset)) => {
+                block.holds(device, &needs, offset)?;
+                let memory = block.0.raw;
+                inner.block = Some(block);
+                (memory, offset)
+            }
+            None => {
+                let owner = Owner::Image(raw);
+                inner.memory = unsafe { allocate(&device.0, owner, &needs, Place::Device, false) }?;
+                inner.bytes = needs.size;
+                (inner.memory, 0)
+            }
+        };
+        unsafe { api.bind_image_memory(raw, memory, offset) }.named("vkBindImageMemory")?;
         let view = vk::ImageViewCreateInfo::default()
             .image(raw)
             .view_type(kind)
