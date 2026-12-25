@@ -36,7 +36,7 @@ pub use pipeline::{
 };
 pub use resource::{
     Binding, Buffer, DescriptorLayout, DescriptorSet, Held, Image, ImageInfo, Object,
-    PipelineLayout, Place, Sampler, Slot, levels,
+    PipelineLayout, Place, Role, Sampler, Slot, levels,
 };
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
 

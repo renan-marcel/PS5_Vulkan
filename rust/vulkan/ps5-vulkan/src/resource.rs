@@ -171,6 +171,27 @@ impl Buffer {
         Ok(())
     }
 
+    /// Copy a part of the buffer to `bytes`. Fails outside its memory, or if the
+    /// CPU cannot use it. Meant for results, not for every frame: this memory
+    /// may be slow to read.
+    ///
+    /// # Safety
+    /// The GPU must have finished writing this part, with a barrier for
+    /// `HOST_READ`.
+    pub unsafe fn read(&self, offset: usize, bytes: &mut [u8]) -> Result<()> {
+        let inner = &self.0;
+        let end = offset.checked_add(bytes.len());
+        if inner.mapped.is_null() || end.is_none_or(|end| end > inner.size) {
+            return Err(Error::Unsupported("buffer read"));
+        }
+        // Coherent memory, mapped for the whole life of the buffer.
+        unsafe {
+            let from = inner.mapped.add(offset);
+            core::ptr::copy_nonoverlapping(from, bytes.as_mut_ptr(), bytes.len());
+        }
+        Ok(())
+    }
+
     /// The Vulkan handle. Valid while the buffer lives.
     pub fn raw(&self) -> vk::Buffer {
         self.0.raw
@@ -270,6 +291,15 @@ impl Image {
         if info.levels > levels(info.extent) {
             return Err(Error::Unsupported("image levels"));
         }
+        if info.usage.contains(vk::ImageUsageFlags::STORAGE) {
+            let can = device.format_features(info.format);
+            if !can.contains(vk::FormatFeatureFlags::STORAGE_IMAGE) {
+                return Err(Error::Unsupported("storage image format"));
+            }
+            if info.samples != vk::SampleCountFlags::TYPE_1 {
+                return Err(Error::Unsupported("storage image samples"));
+            }
+        }
         let api = &device.0.raw;
         let flags = match kind {
             vk::ImageViewType::CUBE => vk::ImageCreateFlags::CUBE_COMPATIBLE,
@@ -327,6 +357,99 @@ impl Image {
     /// All of the image, for barriers.
     pub fn range(&self) -> vk::ImageSubresourceRange {
         range(&self.0.info, self.0.layers)
+    }
+
+    /// Finish one use of the whole image before the next one, and change its
+    /// layout.
+    ///
+    /// # Safety
+    /// As for any command in `commands`, outside a render pass. `from` must be
+    /// the image's current use, and its usage flags must allow both.
+    pub unsafe fn change(
+        &self,
+        api: &ash::Device,
+        commands: vk::CommandBuffer,
+        from: Role,
+        to: Role,
+    ) {
+        let barrier = vk::ImageMemoryBarrier::default()
+            .image(self.raw())
+            .old_layout(from.layout)
+            .new_layout(to.layout)
+            // Only writes have to become visible.
+            .src_access_mask(from.access & WRITES)
+            .dst_access_mask(to.access)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .subresource_range(self.range());
+        let none = vk::DependencyFlags::empty();
+        unsafe {
+            api.cmd_pipeline_barrier(commands, from.stages, to.stages, none, &[], &[], &[barrier])
+        };
+    }
+}
+
+/// Every access that writes an image.
+const WRITES: vk::AccessFlags = vk::AccessFlags::from_raw(
+    vk::AccessFlags::SHADER_WRITE.as_raw()
+        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE.as_raw()
+        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE.as_raw()
+        | vk::AccessFlags::TRANSFER_WRITE.as_raw(),
+);
+
+/// What commands do with an [`Image`] between two barriers: the stages that touch
+/// it, how, and the layout that this needs. See [`Image::change`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Role {
+    /// Layout while in use.
+    pub layout: vk::ImageLayout,
+    /// Who uses it.
+    pub stages: vk::PipelineStageFlags,
+    /// Reads and writes.
+    pub access: vk::AccessFlags,
+}
+
+impl Role {
+    /// Nothing yet, or nothing worth keeping. Only as a source, and only if no
+    /// earlier commands use the image.
+    pub const NEW: Self = Self {
+        layout: vk::ImageLayout::UNDEFINED,
+        stages: vk::PipelineStageFlags::TOP_OF_PIPE,
+        access: vk::AccessFlags::empty(),
+    };
+    /// Compute shaders read and write it as a storage image.
+    pub const COMPUTE_STORAGE: Self = Self::storage(vk::PipelineStageFlags::COMPUTE_SHADER);
+    /// Shaders of a ray tracing pipeline do. Needs its extension.
+    pub const RAY_STORAGE: Self = Self::storage(vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR);
+    /// Compute shaders read it as a texture.
+    pub const COMPUTE_TEXTURE: Self = Self::texture(vk::PipelineStageFlags::COMPUTE_SHADER);
+    /// Fragment shaders do.
+    pub const FRAGMENT_TEXTURE: Self = Self::texture(vk::PipelineStageFlags::FRAGMENT_SHADER);
+    /// Copies read it.
+    pub const COPY_SOURCE: Self = Self {
+        layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        stages: vk::PipelineStageFlags::TRANSFER,
+        access: vk::AccessFlags::TRANSFER_READ,
+    };
+
+    /// A storage image for these shader stages.
+    pub const fn storage(stages: vk::PipelineStageFlags) -> Self {
+        Self {
+            layout: vk::ImageLayout::GENERAL,
+            stages,
+            access: vk::AccessFlags::from_raw(
+                vk::AccessFlags::SHADER_READ.as_raw() | vk::AccessFlags::SHADER_WRITE.as_raw(),
+            ),
+        }
+    }
+
+    /// A texture for these shader stages.
+    pub const fn texture(stages: vk::PipelineStageFlags) -> Self {
+        Self {
+            layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            stages,
+            access: vk::AccessFlags::SHADER_READ,
+        }
     }
 }
 
@@ -462,6 +585,8 @@ pub enum Binding<'a> {
     Textures(&'a [(&'a Image, &'a Sampler)]),
     /// An image in `SHADER_READ_ONLY_OPTIMAL` that shaders read with any sampler.
     Image(&'a Image),
+    /// An image in `GENERAL` that shaders read and write. It has one level.
+    StorageImage(&'a Image),
     /// An array of samplers.
     Samplers(&'a [&'a Sampler]),
     /// Geometry for tracing rays.
@@ -475,6 +600,7 @@ impl Binding<'_> {
             Self::Storage(_) => vk::DescriptorType::STORAGE_BUFFER,
             Self::Texture(..) | Self::Textures(_) => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
             Self::Image(_) => vk::DescriptorType::SAMPLED_IMAGE,
+            Self::StorageImage(_) => vk::DescriptorType::STORAGE_IMAGE,
             Self::Samplers(_) => vk::DescriptorType::SAMPLER,
             Self::Scene(_) => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         }
@@ -489,12 +615,23 @@ impl Binding<'_> {
         slot.kind == self.kind() && slot.count as usize == count
     }
 
+    /// How shaders find its images, and the usage that they need.
+    fn role(&self) -> (vk::ImageLayout, vk::ImageUsageFlags) {
+        match self {
+            Self::StorageImage(_) => (vk::ImageLayout::GENERAL, vk::ImageUsageFlags::STORAGE),
+            _ => (
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::ImageUsageFlags::SAMPLED,
+            ),
+        }
+    }
+
     /// The images and samplers in it.
     fn images(&self) -> Vec<(Option<&Image>, Option<&Sampler>)> {
         match *self {
             Self::Texture(image, sampler) => Vec::from([(Some(image), Some(sampler))]),
             Self::Textures(list) => list.iter().map(|&(i, s)| (Some(i), Some(s))).collect(),
-            Self::Image(image) => Vec::from([(Some(image), None)]),
+            Self::Image(image) | Self::StorageImage(image) => Vec::from([(Some(image), None)]),
             Self::Samplers(list) => list.iter().map(|&s| (None, Some(s))).collect(),
             Self::Uniform(_) | Self::Storage(_) | Self::Scene(_) => Vec::new(),
         }
@@ -543,6 +680,14 @@ impl DescriptorSet {
                     for (image, sampler) in binding.images() {
                         if let Some(image) = image {
                             same(device, &image.0.device)?;
+                            if !image.info().usage.contains(binding.role().1) {
+                                return Err(Error::Unsupported("image usage"));
+                            }
+                            if matches!(binding, Binding::StorageImage(_))
+                                && image.info().levels != 1
+                            {
+                                return Err(Error::Unsupported("storage image levels"));
+                            }
                             used.push(image.hold());
                         }
                         if let Some(sampler) = sampler {
@@ -600,12 +745,12 @@ impl DescriptorSet {
                     unsafe { api.update_descriptor_sets(&[write], &[]) };
                 }
                 _ => {
-                    let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    let (layout, _) = binding.role();
                     let info: Vec<_> = (binding.images().into_iter())
                         .map(|(image, sampler)| vk::DescriptorImageInfo {
                             sampler: sampler.map_or(vk::Sampler::null(), |s| s.0.raw),
                             image_view: image.map_or(vk::ImageView::null(), Image::view),
-                            image_layout: read,
+                            image_layout: layout,
                         })
                         .collect();
                     unsafe { api.update_descriptor_sets(&[write.image_info(&info)], &[]) };

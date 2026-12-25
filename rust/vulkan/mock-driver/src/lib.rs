@@ -1076,7 +1076,12 @@ unsafe extern "system" fn update_sets(
                 s.check("set", image.image_view.as_raw(), "ImageView");
                 used.push(image.image_view.as_raw());
             }
-            if write.descriptor_type != vk::DescriptorType::SAMPLED_IMAGE {
+            let storage = write.descriptor_type == vk::DescriptorType::STORAGE_IMAGE;
+            if storage != (image.image_layout == vk::ImageLayout::GENERAL) {
+                let layout = image.image_layout.as_raw();
+                s.problem(format!("set: image in layout {layout}"));
+            }
+            if !storage && write.descriptor_type != vk::DescriptorType::SAMPLED_IMAGE {
                 s.check("set", image.sampler.as_raw(), "Sampler");
                 used.push(image.sampler.as_raw());
             }
@@ -1149,11 +1154,16 @@ unsafe extern "system" fn features(
 
 unsafe extern "system" fn format_properties(
     _: vk::PhysicalDevice,
-    _: vk::Format,
+    format: vk::Format,
     out: *mut vk::FormatProperties,
 ) {
+    // As on most GPUs, shaders cannot write sRGB colors.
+    let not = match format {
+        vk::Format::R8G8B8A8_SRGB => vk::FormatFeatureFlags::STORAGE_IMAGE,
+        _ => vk::FormatFeatureFlags::empty(),
+    };
     let properties = vk::FormatProperties {
-        optimal_tiling_features: vk::FormatFeatureFlags::from_raw(u32::MAX),
+        optimal_tiling_features: vk::FormatFeatureFlags::from_raw(u32::MAX) & !not,
         ..Default::default()
     };
     unsafe { *out = properties };
