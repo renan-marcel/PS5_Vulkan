@@ -32,6 +32,8 @@ struct Inner {
     acquired: vk::Semaphore,
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
+    /// Size of the memory.
+    bytes: u64,
     pixels: *const u32,
     words: usize,
     state: State,
@@ -41,6 +43,8 @@ struct Inner {
     presented: bool,
     /// The clock of the current or last run.
     clock: Option<Rc<TimestampsInner>>,
+    /// Points of the clock that the run has passed.
+    points: u32,
     keep: Vec<Rc<dyn Keep>>,
 }
 
@@ -73,7 +77,7 @@ impl Drop for Inner {
                 raw.destroy_buffer(self.buffer, None);
             }
             if self.memory != vk::DeviceMemory::null() {
-                raw.free_memory(self.memory, None);
+                self.device.free(self.memory, self.bytes);
             }
         });
         // The kept objects go next. They check the same flag.
@@ -165,6 +169,8 @@ impl Frame {
             suboptimal: false,
             presented: false,
             clock: None,
+            points: 0,
+            bytes: 0,
             keep: Vec::with_capacity(16),
         });
         let size = words as u64 * 4;
@@ -181,6 +187,8 @@ impl Frame {
             .allocation_size(needs.size)
             .memory_type_index(types.trailing_zeros());
         inner.memory = unsafe { api.allocate_memory(&info, None) }.named("vkAllocateMemory")?;
+        inner.bytes = needs.size;
+        inner.device.took(needs.size);
         unsafe { api.bind_buffer_memory(inner.buffer, inner.memory, 0) }
             .named("vkBindBufferMemory")?;
         let flags = vk::MemoryMapFlags::empty();
@@ -205,8 +213,12 @@ impl Frame {
         Ok(Self(inner))
     }
 
-    pub(crate) fn timed_by(&self, clock: &Rc<TimestampsInner>) -> bool {
-        matches!(&self.0.clock, Some(used) if Rc::ptr_eq(used, clock))
+    /// Points of this clock that the last run passed.
+    pub(crate) fn timed_by(&self, clock: &Rc<TimestampsInner>) -> u32 {
+        match &self.0.clock {
+            Some(used) if Rc::ptr_eq(used, clock) => self.0.points,
+            _ => 0,
+        }
     }
 
     /// What the last completed frame copied.
@@ -354,22 +366,39 @@ impl Recording {
     /// Outside a render pass, with `timestamps` of the same device, once per frame.
     pub unsafe fn start_clock(&mut self, timestamps: &Timestamps) {
         self.0.clock = Some(timestamps.0.clone());
+        self.0.points = 1;
         let (api, commands) = self.api();
         unsafe {
-            api.cmd_reset_query_pool(commands, timestamps.0.raw, 0, 2);
+            api.cmd_reset_query_pool(commands, timestamps.0.raw, 0, timestamps.0.points);
             let stage = vk::PipelineStageFlags::TOP_OF_PIPE;
             api.cmd_write_timestamp(commands, stage, timestamps.0.raw, 0);
         }
     }
 
-    /// Time the end of all previous commands.
+    /// Time the end of all previous commands, as the next point of the clock
+    /// that runs. Returns false without a clock or if it has no more points.
     ///
     /// # Safety
-    /// After [`start_clock`](Self::start_clock) with the same object, once per frame.
-    pub unsafe fn stop_clock(&mut self, timestamps: &Timestamps) {
-        let (api, commands) = self.api();
+    /// Outside a render pass that repeats its commands for several views.
+    pub unsafe fn mark(&mut self) -> bool {
+        let point = self.0.points;
+        let Some(clock) = self.0.clock.as_ref().filter(|c| point < c.points) else {
+            return false;
+        };
+        let (api, commands) = (&self.0.device.raw, self.0.commands);
         let stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
-        unsafe { api.cmd_write_timestamp(commands, stage, timestamps.0.raw, 1) };
+        unsafe { api.cmd_write_timestamp(commands, stage, clock.raw, point) };
+        self.0.points += 1;
+        true
+    }
+
+    /// Time the end of all previous commands, as the last point.
+    ///
+    /// # Safety
+    /// After [`start_clock`](Self::start_clock) with the same object, once per
+    /// frame, and as for [`mark`](Self::mark).
+    pub unsafe fn stop_clock(&mut self, _: &Timestamps) {
+        unsafe { self.mark() };
     }
 
     /// Begin a render pass over the whole framebuffer. [`Contents::Clear`]

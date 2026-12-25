@@ -256,3 +256,61 @@ fn invalid_arguments_are_refused() {
         r.problems
     );
 }
+
+/// Record a frame whose clock passes the start and `marks` more points.
+fn timed(s: &Setup, clock: &Timestamps, marks: u32) -> (Frame, u32) {
+    let frame = Frame::new(&s.device, 4).unwrap();
+    let acquired = frame.acquire(&s.chain, 0).map_err(|f| f.error).unwrap();
+    let mut recording = acquired.begin().unwrap();
+    // Nothing runs yet.
+    assert!(!unsafe { recording.mark() });
+    let taken = unsafe {
+        recording.start_clock(clock);
+        (0..marks).filter(|_| recording.mark()).count()
+    };
+    let pending = recording.finish().unwrap().submit().unwrap();
+    let frame = pending.wait(0).map_err(|f| f.error).unwrap();
+    (frame, taken as u32)
+}
+
+#[test]
+fn a_clock_has_many_points() {
+    let s = setup(Plan::default());
+    let clock = Timestamps::with(&s.device, 4).unwrap();
+    let mut points = vec![7];
+    // Marks after the last point are left out.
+    for (marks, taken) in [(1, 1), (3, 3), (5, 3)] {
+        let (frame, noted) = timed(&s, &clock, marks);
+        assert_eq!(noted, taken);
+        clock.read_points(&frame, &mut points).unwrap();
+        let expected: Vec<_> = (1..=u64::from(taken)).map(|n| n * 1_000_000).collect();
+        assert_eq!(points, expected);
+        assert_eq!(clock.read(&frame), Ok(u64::from(taken) * 1_000_000));
+    }
+    // A start alone measures nothing.
+    let (frame, _) = timed(&s, &clock, 0);
+    let unused = Error::Unsupported("frame without this clock");
+    assert_eq!(clock.read_points(&frame, &mut points), Err(unused));
+    assert!(points.is_empty());
+    let few = Error::Unsupported("clock points");
+    for points in [1, Timestamps::MOST + 1] {
+        assert_eq!(Timestamps::with(&s.device, points).err(), Some(few));
+    }
+    drop((clock, frame, s));
+    let r = report();
+    assert!(
+        r.live.is_empty() && r.problems.is_empty(),
+        "{:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn a_queue_without_time_has_no_clock() {
+    let s = setup(Plan {
+        timeless: true,
+        ..Plan::default()
+    });
+    let none = Error::Unsupported("timestamps");
+    assert_eq!(Timestamps::new(&s.device).err(), Some(none));
+}

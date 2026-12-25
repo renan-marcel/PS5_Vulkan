@@ -39,6 +39,28 @@ fn device(plan: Plan) -> Result<(Instance, Device), Error> {
     Ok((instance, device))
 }
 
+#[test]
+fn memory_is_counted() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    let nothing = device.memory();
+    assert_eq!((nothing.bytes, nothing.allocations), (0, 0));
+    let usage = vk::BufferUsageFlags::UNIFORM_BUFFER;
+    let small = Buffer::with(&device, &[1; 64], usage).unwrap();
+    let one = device.memory();
+    assert!(one.bytes >= 64 && one.allocations == 1);
+    let image = Image::new(&device, &TEXTURE).unwrap();
+    let both = device.memory();
+    assert!(both.bytes > one.bytes && both.allocations == 2);
+    assert_eq!(both.peak, both.bytes);
+    drop(image);
+    let left = device.memory();
+    assert_eq!((left.bytes, left.allocations), (one.bytes, 1));
+    assert_eq!(left.peak, both.bytes);
+    drop(small);
+    assert_eq!(device.memory().bytes, 0);
+    assert!(device.close() && instance.close());
+}
+
 /// Everything that a textured pipeline needs, in the wrong order of release.
 fn scene(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
     let uniform = Buffer::with(device, &[1; 64], vk::BufferUsageFlags::UNIFORM_BUFFER)?;

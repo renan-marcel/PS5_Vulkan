@@ -27,7 +27,7 @@ mod surface;
 
 pub use acceleration::AccelerationStructure;
 pub use ash::{self, vk};
-pub use device::Device;
+pub use device::{Device, Memory};
 pub use error::{Error, Result};
 pub use frame::{Acquired, Failed, Frame, ImageUse, Pending, Recorded, Recording};
 pub use instance::{DisplayMode, Instance, Output, PhysicalDevice};
