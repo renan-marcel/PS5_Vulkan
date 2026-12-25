@@ -4,7 +4,7 @@
 use mock_driver::{EXTENT, Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     Contents, Device, Error, Frame, Framebuffer, ImageUse, ImageView, Instance, Output, Pending,
-    Pipeline, PipelineInfo, RenderPass, Surface, Swapchain, SwapchainInfo, Timestamps, vk,
+    Pipeline, PipelineInfo, RenderPass, Sheet, Surface, Swapchain, SwapchainInfo, Timestamps, vk,
 };
 
 struct Setup {
@@ -72,6 +72,88 @@ fn submit(s: &Setup) -> Pending {
 
 fn live(kind: &str) -> usize {
     report().live.iter().filter(|k| **k == kind).count()
+}
+
+/// Write a sheet.
+fn write(sheet: &mut Sheet) -> Result<(), Error> {
+    let pen = sheet.pen()?;
+    let one = vk::SampleCountFlags::TYPE_1;
+    unsafe {
+        pen.begin(&[INFO.format.format], vk::Format::UNDEFINED, one)?;
+        let (api, commands) = pen.raw();
+        api.cmd_draw(commands, 3, 1, 0, 0);
+        pen.finish()
+    }
+}
+
+/// A frame that plays them.
+fn play(s: &Setup, sheets: &[Sheet]) -> Pending {
+    let frame = Frame::new(&s.device, 4).unwrap();
+    let acquired = frame.acquire(&s.chain, 0).map_err(|f| f.error).unwrap();
+    let mut recording = acquired.begin().unwrap();
+    unsafe { recording.play(sheets) }.unwrap();
+    recording.finish().unwrap().submit().unwrap()
+}
+
+#[test]
+fn a_sheet_waits_for_its_frame() {
+    let s = setup(Plan {
+        hang: true,
+        ..Default::default()
+    });
+    let mut sheets = [0, 1].map(|_| Sheet::new(&s.device).unwrap());
+    sheets.iter_mut().for_each(|sheet| write(sheet).unwrap());
+    let pending = play(&s, &sheets);
+    // The GPU may still read it.
+    assert!(matches!(write(&mut sheets[1]), Err(Error::Unsupported(_))));
+    let failed = pending.wait(0).err().unwrap();
+    assert!(write(&mut sheets[0]).is_err());
+    resume();
+    let frame = failed.frame.wait(0).map_err(|f| f.error).unwrap();
+    sheets.iter_mut().for_each(|sheet| write(sheet).unwrap());
+    // A frame keeps sheets that nobody else has.
+    let pending = play(&s, &sheets);
+    drop(sheets);
+    assert!(report().problems.is_empty());
+    drop(pending.wait(0).map_err(|f| f.error).unwrap());
+    drop((frame, s));
+    let r = report();
+    assert!(
+        r.live.is_empty() && r.problems.is_empty(),
+        "{:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn unfinished_sheets_are_noticed() {
+    let s = setup(Plan::default());
+    let mut sheet = Sheet::new(&s.device).unwrap();
+    let pen = sheet.pen().unwrap();
+    let one = vk::SampleCountFlags::TYPE_1;
+    unsafe { pen.begin(&[], vk::Format::UNDEFINED, one) }.unwrap();
+    drop(play(&s, &[sheet]));
+    assert_eq!(report().problems.len(), 1);
+}
+
+#[test]
+fn a_sheet_can_fail_to_be_made() {
+    for call in ["vkCreateCommandPool", "vkAllocateCommandBuffers"] {
+        let s = setup(Plan::default());
+        drop(Sheet::new(&s.device).unwrap());
+        let calls = report().calls;
+        let at = calls.iter().rposition(|name| *name == call).unwrap();
+        drop(s);
+        let result = vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+        let s = setup(Plan {
+            fail: Some((at, result)),
+            ..Default::default()
+        });
+        let error = Sheet::new(&s.device).err();
+        assert_eq!(error, Some(Error::Vulkan { call, result }));
+        drop(s);
+        assert!(report().live.is_empty());
+    }
 }
 
 #[test]

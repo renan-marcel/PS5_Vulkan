@@ -83,6 +83,8 @@ struct State {
     queries: (u32, u32),
     // Recording. One command buffer at a time is enough.
     recording: bool,
+    /// Secondary command buffers, and whether they are finished.
+    sheets: BTreeMap<u64, bool>,
     used: Vec<u64>,
     target: u64,
     push: [u32; 3],
@@ -1586,10 +1588,15 @@ unsafe extern "system" fn reset_command_pool(
 
 unsafe extern "system" fn begin_command_buffer(
     commands: vk::CommandBuffer,
-    _: *const vk::CommandBufferBeginInfo<'_>,
+    info: *const vk::CommandBufferBeginInfo<'_>,
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkBeginCommandBuffer");
+        // Only secondary ones inherit something.
+        if !unsafe { (*info).p_inheritance_info }.is_null() {
+            s.sheets.insert(commands.as_raw(), false);
+            return vk::Result::SUCCESS;
+        }
         s.recording = true;
         s.copies.clear();
         s.used.clear();
@@ -1598,9 +1605,30 @@ unsafe extern "system" fn begin_command_buffer(
     })
 }
 
-unsafe extern "system" fn end_command_buffer(_: vk::CommandBuffer) -> vk::Result {
+unsafe extern "system" fn execute_commands(
+    _: vk::CommandBuffer,
+    count: u32,
+    list: *const vk::CommandBuffer,
+) {
+    with(|s| {
+        for i in 0..count as usize {
+            let sheet = unsafe { *list.add(i) }.as_raw();
+            // It can be played once, and only after its end.
+            if s.sheets.remove(&sheet) != Some(true) {
+                s.problem("a secondary command buffer that is not ready".into());
+            }
+            s.used.push(sheet - 1);
+        }
+    });
+}
+
+unsafe extern "system" fn end_command_buffer(commands: vk::CommandBuffer) -> vk::Result {
     with(|s| {
         attempt!(s, "vkEndCommandBuffer");
+        if let Some(done) = s.sheets.get_mut(&commands.as_raw()) {
+            *done = true;
+            return vk::Result::SUCCESS;
+        }
         s.recording = false;
         vk::Result::SUCCESS
     })
@@ -1948,6 +1976,7 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCreatePipelineCache" PFN_vkCreatePipelineCache create_pipeline_cache;
         b"vkDestroyPipelineCache" PFN_vkDestroyPipelineCache destroy_pipeline_cache;
         b"vkGetPipelineCacheData" PFN_vkGetPipelineCacheData pipeline_cache_data;
+        b"vkCmdExecuteCommands" PFN_vkCmdExecuteCommands execute_commands;
         b"vkCreateComputePipelines" PFN_vkCreateComputePipelines create_compute_pipelines;
         b"vkGetBufferDeviceAddress" PFN_vkGetBufferDeviceAddress buffer_address;
         b"vkCreateAccelerationStructureKHR" PFN_vkCreateAccelerationStructureKHR create_structure;

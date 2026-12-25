@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Device, Error, Framebuffer, Object, Pipeline, RenderPass, Result, Swapchain, Timestamps,
+    Device, Error, Framebuffer, Object, Pipeline, RenderPass, Result, Sheet, Swapchain, Timestamps,
     device::{DeviceInner, same},
     error::Named,
     pipeline::TimestampsInner,
@@ -458,6 +458,28 @@ impl Recording {
     pub unsafe fn draw(&mut self, vertices: u32, first: u32) {
         let (api, commands) = self.api();
         unsafe { api.cmd_draw(commands, vertices, 1, first, 0) };
+    }
+
+    /// Put the draws of these sheets here, in this order, and keep the sheets.
+    ///
+    /// # Safety
+    /// Inside a pass that was begun for secondary command buffers, with the
+    /// attachments that the sheets were written for. All of them must be
+    /// finished, each may be there once, and everything that they use must
+    /// outlive the frame.
+    pub unsafe fn play(&mut self, sheets: &[Sheet]) -> Result<()> {
+        if sheets.is_empty() {
+            return Ok(());
+        }
+        let mut list = Vec::with_capacity(sheets.len());
+        for sheet in sheets {
+            same(&self.0.device, &sheet.0.device)?;
+            list.push(sheet.0.commands);
+            self.0.keep.push(sheet.0.clone());
+        }
+        let (api, commands) = self.api();
+        unsafe { api.cmd_execute_commands(commands, &list) };
+        Ok(())
     }
 
     /// Fill rectangles with a color.
