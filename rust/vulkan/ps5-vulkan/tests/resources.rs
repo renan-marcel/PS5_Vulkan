@@ -3,9 +3,9 @@
 //! Buffers, images and descriptors, against the simulated driver.
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
-    AccelerationStructure, Binding, Block, Buffer, DescriptorLayout, DescriptorSet, Device, Error,
-    Image, ImageInfo, ImagePart, Instance, Output, Pipeline, PipelineCache, PipelineLayout, Place,
-    Role, Sampler, Slot, Stage, level_extent, vk,
+    AccelerationStructure, Binding, Block, Buffer, DescriptorLayout, DescriptorSet, DescriptorSets,
+    Device, Error, Image, ImageInfo, ImagePart, Instance, Object, Output, Pipeline, PipelineCache,
+    PipelineLayout, Place, Role, Sampler, Slot, Stage, level_extent, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -677,4 +677,99 @@ fn objects_share_a_block() {
         let end = report();
         assert!(end.problems.is_empty() && end.live.is_empty(), "{at}");
     }
+}
+
+#[test]
+fn many_sets_share_a_pool() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    let usage = vk::BufferUsageFlags::UNIFORM_BUFFER;
+    let one = Buffer::with(&device, &[1; 256], usage).unwrap();
+    let two = Buffer::with(&device, &[2; 256], usage).unwrap();
+    let stage = vk::ShaderStageFlags::VERTEX;
+    let slot = Slot::new(0, vk::DescriptorType::UNIFORM_BUFFER, stage);
+    let layout = DescriptorLayout::new(&device, &[slot]).unwrap();
+    let part = |at: usize| [Binding::UniformPart(&one, at as u64 * 64, 64)];
+    let mut sets = DescriptorSets::new(&layout, 4, part).unwrap();
+    let calls = |name| report().calls.iter().filter(|call| **call == name).count();
+    assert_eq!(calls("vkCreateDescriptorPool"), 1);
+    let mut handles = sets.raw().to_vec();
+    handles.dedup();
+    assert_eq!(handles.len(), 4);
+
+    // Whoever holds the sets may be a frame on the GPU.
+    let held = sets.hold();
+    let refused = |what| Err(Error::Unsupported(what));
+    assert_eq!(
+        sets.update(0, &[Binding::Uniform(&two)]),
+        refused("sets in use")
+    );
+    drop(held);
+    for at in 0..4 {
+        sets.update(at, &[Binding::Uniform(&two)]).unwrap();
+    }
+    assert_eq!(
+        sets.update(4, &[Binding::Uniform(&two)]),
+        refused("number of the set")
+    );
+    let buffers = || {
+        report()
+            .live
+            .iter()
+            .filter(|kind| **kind == "Buffer")
+            .count()
+    };
+    // Nothing uses the first buffer anymore, and the sets keep the second one.
+    let before = buffers();
+    drop(one);
+    assert_eq!(buffers(), before - 1);
+    let before = buffers();
+    drop(two);
+    assert_eq!(buffers(), before);
+    drop((sets, layout, device, instance));
+    clean();
+}
+
+#[test]
+fn parts_of_uniform_buffers_are_checked() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    let usage = vk::BufferUsageFlags::UNIFORM_BUFFER;
+    let buffer = Buffer::with(&device, &[1; 256], usage).unwrap();
+    let stage = vk::ShaderStageFlags::VERTEX;
+    let layout = |kind| DescriptorLayout::new(&device, &[Slot::new(0, kind, stage)]).unwrap();
+    let still = layout(vk::DescriptorType::UNIFORM_BUFFER);
+    let moved = layout(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC);
+    let refused = |what| Some(Error::Unsupported(what));
+    for (offset, size, why) in [
+        (0, 0, "part of a buffer"),
+        (0, 257, "part of a buffer"),
+        (192, 65, "part of a buffer"),
+        (u64::MAX, 2, "part of a buffer"),
+        (32, 64, "offset of a uniform buffer"),
+    ] {
+        let part = Binding::UniformPart(&buffer, offset, size);
+        assert_eq!(DescriptorSet::new(&still, &[part]).err(), refused(why));
+    }
+    let whole = Binding::UniformMoved(&buffer, 64);
+    let result = DescriptorSet::new(&still, &[whole]).err();
+    assert_eq!(result, refused("descriptor kinds"));
+    drop(DescriptorSet::new(&moved, &[whole]).unwrap());
+    let result = DescriptorSets::new(&still, 0, |_| [Binding::Uniform(&buffer)]).err();
+    assert_eq!(result, refused("no descriptor sets"));
+    // Push descriptors have no sets.
+    let slot = Slot::new(0, vk::DescriptorType::UNIFORM_BUFFER, stage);
+    let flags = vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR;
+    let pushed = unsafe { DescriptorLayout::with_flags(&device, &[slot], flags) }.unwrap();
+    let result = DescriptorSet::new(&pushed, &[Binding::Uniform(&buffer)]).err();
+    assert_eq!(result, refused("sets of a layout with flags"));
+    let mut more = vk::PhysicalDevicePushDescriptorPropertiesKHR::default();
+    let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut more);
+    device.more_properties(&mut all);
+    // The rest of the structure is not touched.
+    assert_eq!(
+        all.properties.limits.min_uniform_buffer_offset_alignment,
+        64
+    );
+    assert_eq!(more.max_push_descriptors, 0);
+    drop((buffer, still, moved, pushed, device, instance));
+    clean();
 }

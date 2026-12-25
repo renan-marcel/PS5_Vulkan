@@ -28,7 +28,7 @@ macro_rules! objects {
         }
     )*};
 }
-objects! { Block Buffer Image ImagePart Sampler DescriptorLayout DescriptorSet PipelineLayout }
+objects! { Block Buffer Image ImagePart Sampler DescriptorLayout DescriptorSets PipelineLayout }
 
 /// Who writes and reads the memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -831,6 +831,11 @@ impl Sampler {
             device: device.0.clone(),
         })))
     }
+
+    /// The Vulkan handle. Valid while the sampler lives.
+    pub fn raw(&self) -> vk::Sampler {
+        self.0.raw
+    }
 }
 
 /// One binding of a [`DescriptorLayout`].
@@ -860,6 +865,7 @@ impl Slot {
 
 struct SetLayoutInner {
     raw: vk::DescriptorSetLayout,
+    flags: vk::DescriptorSetLayoutCreateFlags,
     slots: Vec<Slot>,
     device: Rc<DeviceInner>,
 }
@@ -875,8 +881,22 @@ impl Drop for SetLayoutInner {
 pub struct DescriptorLayout(Rc<SetLayoutInner>);
 
 impl DescriptorLayout {
-    /// Create a layout.
+    /// Create a layout for descriptor sets.
     pub fn new(device: &Device, slots: &[Slot]) -> Result<Self> {
+        unsafe { Self::with_flags(device, slots, vk::DescriptorSetLayoutCreateFlags::empty()) }
+    }
+
+    /// Create a layout for something else, such as push descriptors or descriptor
+    /// buffers. [`DescriptorSets`] refuse layouts with flags.
+    ///
+    /// # Safety
+    /// The extension and the feature of the flags must be enabled, and the slots
+    /// within their limits.
+    pub unsafe fn with_flags(
+        device: &Device,
+        slots: &[Slot],
+        flags: vk::DescriptorSetLayoutCreateFlags,
+    ) -> Result<Self> {
         let repeated = |(i, slot): (usize, &Slot)| {
             let before = &slots[..i];
             before.iter().any(|other| other.binding == slot.binding)
@@ -897,14 +917,22 @@ impl DescriptorLayout {
                     .stage_flags(slot.stages)
             })
             .collect();
-        let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        let info = vk::DescriptorSetLayoutCreateInfo::default()
+            .flags(flags)
+            .bindings(&bindings);
         let raw = unsafe { device.0.raw.create_descriptor_set_layout(&info, None) }
             .named("vkCreateDescriptorSetLayout")?;
         Ok(Self(Rc::new(SetLayoutInner {
             raw,
+            flags,
             slots: slots.to_vec(),
             device: device.0.clone(),
         })))
+    }
+
+    /// The Vulkan handle. Valid while the layout lives.
+    pub fn raw(&self) -> vk::DescriptorSetLayout {
+        self.0.raw
     }
 }
 
@@ -913,6 +941,11 @@ impl DescriptorLayout {
 pub enum Binding<'a> {
     /// A whole uniform buffer.
     Uniform(&'a Buffer),
+    /// A part of a uniform buffer: its first byte and its size.
+    UniformPart(&'a Buffer, u64, u64),
+    /// The first bytes of a uniform buffer. Whoever binds the set moves them by an
+    /// offset, and has to stay in the buffer.
+    UniformMoved(&'a Buffer, u64),
     /// A whole storage buffer.
     Storage(&'a Buffer),
     /// An image in `SHADER_READ_ONLY_OPTIMAL`, with its sampler.
@@ -968,7 +1001,8 @@ impl<'a> From<&'a ImagePart> for Shown<'a> {
 impl<'a> Binding<'a> {
     fn kind(&self) -> vk::DescriptorType {
         match self {
-            Self::Uniform(_) => vk::DescriptorType::UNIFORM_BUFFER,
+            Self::Uniform(_) | Self::UniformPart(..) => vk::DescriptorType::UNIFORM_BUFFER,
+            Self::UniformMoved(..) => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
             Self::Storage(_) => vk::DescriptorType::STORAGE_BUFFER,
             Self::Texture(..) | Self::Textures(_) | Self::TexturePart(..) => {
                 vk::DescriptorType::COMBINED_IMAGE_SAMPLER
@@ -1002,6 +1036,18 @@ impl<'a> Binding<'a> {
         }
     }
 
+    /// Its buffer, with the first byte and the size.
+    fn buffer(&self) -> Option<(&'a Buffer, u64, u64)> {
+        match *self {
+            Self::Uniform(buffer) | Self::Storage(buffer) => {
+                Some((buffer, 0, buffer.size() as u64))
+            }
+            Self::UniformPart(buffer, offset, size) => Some((buffer, offset, size)),
+            Self::UniformMoved(buffer, size) => Some((buffer, 0, size)),
+            _ => None,
+        }
+    }
+
     /// The images and samplers in it.
     fn images(&self) -> Vec<(Option<Shown<'a>>, Option<&'a Sampler>)> {
         match *self {
@@ -1016,135 +1062,208 @@ impl<'a> Binding<'a> {
             Self::TexturePart(part, sampler) => Vec::from([(Some(part.into()), Some(sampler))]),
             Self::StoragePart(part) => Vec::from([(Some(part.into()), None)]),
             Self::Samplers(list) => list.iter().map(|&s| (None, Some(s))).collect(),
-            Self::Uniform(_) | Self::Storage(_) | Self::Scene(_) => Vec::new(),
+            _ => Vec::new(),
         }
     }
 }
 
-struct SetInner {
-    raw: vk::DescriptorSet,
+/// The number of descriptors that `count` sets need.
+fn pool(layout: &SetLayoutInner, count: u32) -> Result<vk::DescriptorPool> {
+    let mut sizes = Vec::with_capacity(layout.slots.len());
+    for slot in &layout.slots {
+        let all = slot.count.checked_mul(count);
+        let all = all.ok_or(Error::Unsupported("number of descriptors"))?;
+        sizes.push(vk::DescriptorPoolSize {
+            ty: slot.kind,
+            descriptor_count: all,
+        });
+    }
+    let info = vk::DescriptorPoolCreateInfo::default()
+        .max_sets(count)
+        .pool_sizes(&sizes);
+    unsafe { layout.device.raw.create_descriptor_pool(&info, None) }.named("vkCreateDescriptorPool")
+}
+
+struct SetsInner {
+    raw: Vec<vk::DescriptorSet>,
     pool: vk::DescriptorPool,
-    _used: Vec<Held>,
+    /// What each set uses.
+    used: Vec<Vec<Held>>,
     layout: Rc<SetLayoutInner>,
 }
 
-impl Drop for SetInner {
+impl Drop for SetsInner {
     fn drop(&mut self) {
-        // The set goes with its pool.
+        // The sets go with their pool.
         self.layout
             .device
             .release(|raw| unsafe { raw.destroy_descriptor_pool(self.pool, None) });
     }
 }
 
-/// Resources for the shaders. Keeps all of them alive and never changes.
-pub struct DescriptorSet(Rc<SetInner>);
-
-impl DescriptorSet {
-    /// Create a set with one [`Binding`] per slot, in the order of the slots.
-    pub fn new(layout: &DescriptorLayout, bindings: &[Binding<'_>]) -> Result<Self> {
-        let slots = &layout.0.slots;
-        let device = &layout.0.device;
+impl SetLayoutInner {
+    /// Check the resources of one set, and hold them.
+    fn hold(&self, bindings: &[Binding<'_>]) -> Result<Vec<Held>> {
+        let slots = &self.slots;
         if slots.len() != bindings.len() || slots.iter().zip(bindings).any(|(s, b)| !b.fits(s)) {
             return Err(Error::Unsupported("descriptor kinds"));
         }
+        let device = &self.device;
         let mut used = Vec::with_capacity(bindings.len() * 2);
         for binding in bindings {
-            match binding {
-                Binding::Uniform(buffer) | Binding::Storage(buffer) => {
-                    same(device, &buffer.0.device)?;
-                    used.push(buffer.hold());
+            if let Some((buffer, offset, size)) = binding.buffer() {
+                same(device, &buffer.0.device)?;
+                let end = offset.checked_add(size);
+                if size == 0 || end.is_none_or(|end| end > buffer.size() as u64) {
+                    return Err(Error::Unsupported("part of a buffer"));
                 }
-                Binding::Scene(scene) => {
-                    same(device, scene.device())?;
-                    used.push(scene.hold());
-                }
-                _ => {
-                    for (image, sampler) in binding.images() {
-                        if let Some(image) = image {
-                            same(device, &image.image.device)?;
-                            if !image.image.info.usage.contains(binding.role().1) {
-                                return Err(Error::Unsupported("image usage"));
-                            }
-                            let storage = binding.kind() == vk::DescriptorType::STORAGE_IMAGE;
-                            if storage && image.levels != 1 {
-                                return Err(Error::Unsupported("storage image levels"));
-                            }
-                            used.push(image.held);
-                        }
-                        if let Some(sampler) = sampler {
-                            same(device, &sampler.0.device)?;
-                            used.push(sampler.hold());
-                        }
+                if offset > 0 {
+                    let limits = device.physical.properties().limits;
+                    let step = limits.min_uniform_buffer_offset_alignment.max(1);
+                    if !offset.is_multiple_of(step) {
+                        return Err(Error::Unsupported("offset of a uniform buffer"));
                     }
+                }
+                used.push(buffer.hold());
+                continue;
+            }
+            if let Binding::Scene(scene) = binding {
+                same(device, scene.device())?;
+                used.push(scene.hold());
+                continue;
+            }
+            for (image, sampler) in binding.images() {
+                if let Some(image) = image {
+                    same(device, &image.image.device)?;
+                    if !image.image.info.usage.contains(binding.role().1) {
+                        return Err(Error::Unsupported("image usage"));
+                    }
+                    let storage = binding.kind() == vk::DescriptorType::STORAGE_IMAGE;
+                    if storage && image.levels != 1 {
+                        return Err(Error::Unsupported("storage image levels"));
+                    }
+                    used.push(image.held);
+                }
+                if let Some(sampler) = sampler {
+                    same(device, &sampler.0.device)?;
+                    used.push(sampler.hold());
                 }
             }
         }
-        let api = &device.raw;
-        let sizes: Vec<_> = slots
-            .iter()
-            .map(|slot| {
-                vk::DescriptorPoolSize::default()
-                    .ty(slot.kind)
-                    .descriptor_count(slot.count)
-            })
-            .collect();
-        let info = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(1)
-            .pool_sizes(&sizes);
-        let pool =
-            unsafe { api.create_descriptor_pool(&info, None) }.named("vkCreateDescriptorPool")?;
-        // Owned from here on, so an error below releases what exists.
-        let mut inner = SetInner {
-            raw: vk::DescriptorSet::null(),
-            pool,
-            _used: used,
-            layout: layout.0.clone(),
-        };
-        let layouts = [layout.0.raw];
-        let info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool)
-            .set_layouts(&layouts);
-        inner.raw =
-            unsafe { api.allocate_descriptor_sets(&info) }.named("vkAllocateDescriptorSets")?[0];
-        for (slot, binding) in slots.iter().zip(bindings) {
+        Ok(used)
+    }
+
+    /// Point a set to these resources, which [`hold`](Self::hold) checked.
+    fn write(&self, set: vk::DescriptorSet, bindings: &[Binding<'_>]) {
+        let api = &self.device.raw;
+        for (slot, binding) in self.slots.iter().zip(bindings) {
             let write = vk::WriteDescriptorSet::default()
-                .dst_set(inner.raw)
+                .dst_set(set)
                 .dst_binding(slot.binding)
                 .descriptor_type(slot.kind);
-            match binding {
-                Binding::Uniform(buffer) | Binding::Storage(buffer) => {
-                    let info = [vk::DescriptorBufferInfo::default()
-                        .buffer(buffer.raw())
-                        .range(vk::WHOLE_SIZE)];
-                    unsafe { api.update_descriptor_sets(&[write.buffer_info(&info)], &[]) };
-                }
-                Binding::Scene(scene) => {
-                    let scenes = [scene.raw()];
-                    let mut info = vk::WriteDescriptorSetAccelerationStructureKHR::default()
-                        .acceleration_structures(&scenes);
-                    let write = write.descriptor_count(1).push_next(&mut info);
-                    unsafe { api.update_descriptor_sets(&[write], &[]) };
-                }
-                _ => {
-                    let (layout, _) = binding.role();
-                    let info: Vec<_> = (binding.images().into_iter())
-                        .map(|(image, sampler)| vk::DescriptorImageInfo {
-                            sampler: sampler.map_or(vk::Sampler::null(), |s| s.0.raw),
-                            image_view: image.map_or(vk::ImageView::null(), |i| i.view),
-                            image_layout: layout,
-                        })
-                        .collect();
-                    unsafe { api.update_descriptor_sets(&[write.image_info(&info)], &[]) };
-                }
+            if let Some((buffer, offset, size)) = binding.buffer() {
+                let info = [vk::DescriptorBufferInfo {
+                    buffer: buffer.raw(),
+                    offset,
+                    range: size,
+                }];
+                unsafe { api.update_descriptor_sets(&[write.buffer_info(&info)], &[]) };
+            } else if let Binding::Scene(scene) = binding {
+                let scenes = [scene.raw()];
+                let mut info = vk::WriteDescriptorSetAccelerationStructureKHR::default()
+                    .acceleration_structures(&scenes);
+                let write = write.descriptor_count(1).push_next(&mut info);
+                unsafe { api.update_descriptor_sets(&[write], &[]) };
+            } else {
+                let (layout, _) = binding.role();
+                let info: Vec<_> = (binding.images().into_iter())
+                    .map(|(image, sampler)| vk::DescriptorImageInfo {
+                        sampler: sampler.map_or(vk::Sampler::null(), |s| s.0.raw),
+                        image_view: image.map_or(vk::ImageView::null(), |i| i.view),
+                        image_layout: layout,
+                    })
+                    .collect();
+                unsafe { api.update_descriptor_sets(&[write.image_info(&info)], &[]) };
             }
+        }
+    }
+}
+
+/// Many sets of one layout, from one pool. They keep all their resources alive.
+pub struct DescriptorSets(Rc<SetsInner>);
+
+impl DescriptorSets {
+    /// Create `count` sets. `of` returns what a set has: one [`Binding`] per slot,
+    /// in the order of the slots.
+    pub fn new<'a, B: AsRef<[Binding<'a>]>>(
+        layout: &DescriptorLayout,
+        count: u32,
+        mut of: impl FnMut(usize) -> B,
+    ) -> Result<Self> {
+        let layout = &layout.0;
+        if count == 0 {
+            return Err(Error::Unsupported("no descriptor sets"));
+        }
+        if !layout.flags.is_empty() {
+            return Err(Error::Unsupported("sets of a layout with flags"));
+        }
+        let contents: Vec<_> = (0..count as usize).map(&mut of).collect();
+        let used = contents.iter().map(|list| layout.hold(list.as_ref()));
+        let used = used.collect::<Result<Vec<_>>>()?;
+        // Owned from here on, so an error below releases what exists.
+        let mut inner = SetsInner {
+            raw: Vec::new(),
+            pool: pool(layout, count)?,
+            used,
+            layout: layout.clone(),
+        };
+        let layouts = alloc::vec![layout.raw; count as usize];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(inner.pool)
+            .set_layouts(&layouts);
+        inner.raw = unsafe { layout.device.raw.allocate_descriptor_sets(&info) }
+            .named("vkAllocateDescriptorSets")?;
+        for (set, list) in inner.raw.iter().zip(&contents) {
+            layout.write(*set, list.as_ref());
         }
         Ok(Self(Rc::new(inner)))
     }
 
+    /// Give other resources to one set. Refused while a frame keeps the sets.
+    pub fn update(&mut self, at: usize, bindings: &[Binding<'_>]) -> Result<()> {
+        let inner = Rc::get_mut(&mut self.0).ok_or(Error::Unsupported("sets in use"))?;
+        let set = *(inner.raw.get(at)).ok_or(Error::Unsupported("number of the set"))?;
+        let used = inner.layout.hold(bindings)?;
+        inner.layout.write(set, bindings);
+        // The old resources may go now, because the set has forgotten them.
+        inner.used[at] = used;
+        Ok(())
+    }
+
+    /// The Vulkan handles, in order. Valid while the sets live.
+    pub fn raw(&self) -> &[vk::DescriptorSet] {
+        &self.0.raw
+    }
+}
+
+impl Object for DescriptorSet {
+    fn hold(&self) -> Held {
+        self.0.hold()
+    }
+}
+
+/// Resources for the shaders. Keeps all of them alive and never changes.
+pub struct DescriptorSet(DescriptorSets);
+
+impl DescriptorSet {
+    /// Create a set with one [`Binding`] per slot, in the order of the slots.
+    pub fn new(layout: &DescriptorLayout, bindings: &[Binding<'_>]) -> Result<Self> {
+        Ok(Self(DescriptorSets::new(layout, 1, |_| bindings)?))
+    }
+
     /// The Vulkan handle. Valid while the set lives.
     pub fn raw(&self) -> vk::DescriptorSet {
-        self.0.raw
+        self.0.raw()[0]
     }
 }
 

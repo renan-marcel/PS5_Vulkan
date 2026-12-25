@@ -59,6 +59,8 @@ struct State {
     plan: Plan,
     next: u64,
     objects: BTreeMap<u64, Object>,
+    /// What each binding of each descriptor set uses.
+    written: BTreeMap<(u64, u32), Vec<u64>>,
     calls: Vec<&'static str>,
     problems: Vec<String>,
     destroyed: usize,
@@ -565,11 +567,20 @@ unsafe extern "system" fn physical_properties(
         *to = *from as c_char;
     }
     properties.limits.timestamp_period = 10.0;
+    properties.limits.min_uniform_buffer_offset_alignment = 64;
     properties.pipeline_cache_uuid = [7; 16];
     let samples = vk::SampleCountFlags::TYPE_1 | vk::SampleCountFlags::TYPE_4;
     properties.limits.framebuffer_color_sample_counts = samples;
     properties.limits.framebuffer_depth_sample_counts = samples;
     unsafe { *out = properties };
+}
+
+/// Knows none of the structures that may be chained.
+unsafe extern "system" fn physical_properties2(
+    gpu: vk::PhysicalDevice,
+    out: *mut vk::PhysicalDeviceProperties2<'_>,
+) {
+    unsafe { physical_properties(gpu, &raw mut (*out).properties) };
 }
 
 unsafe extern "system" fn queue_families(
@@ -1187,14 +1198,17 @@ unsafe extern "system" fn allocate_sets(
             unsafe { *info.p_set_layouts }.as_raw(),
             "DescriptorSetLayout",
         );
-        // Freed with the pool, which it remembers.
+        // Freed with the pool, which each of them remembers.
         let pool = info.descriptor_pool.as_raw();
-        unsafe { *out = vk::DescriptorSet::from_raw(pool + 1) };
+        for at in 0..info.descriptor_set_count as usize {
+            let set = pool | (at as u64 + 1) << 32;
+            unsafe { *out.add(at) = vk::DescriptorSet::from_raw(set) };
+        }
         vk::Result::SUCCESS
     })
 }
 
-/// The pool becomes a child of what its set uses, so the order is checked.
+/// The pool becomes a child of what its sets use now, so the order is checked.
 unsafe extern "system" fn update_sets(
     _: vk::Device,
     _: u32,
@@ -1238,8 +1252,15 @@ unsafe extern "system" fn update_sets(
             s.check("set", scene, "AccelerationStructureKHR");
             used.push(scene);
         }
-        let pool = write.dst_set.as_raw() - 1;
+        let set = write.dst_set.as_raw();
+        let pool = set & 0xffff_ffff;
+        let old = s.written.insert((set, write.dst_binding), used.clone());
         if let Some(object) = s.objects.get_mut(&pool) {
+            for gone in old.unwrap_or_default() {
+                if let Some(at) = object.parents.iter().rposition(|p| *p == gone) {
+                    object.parents.remove(at);
+                }
+            }
             object.parents.extend(used);
         }
     });
@@ -1902,6 +1923,7 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkDestroyInstance" PFN_vkDestroyInstance destroy_instance;
         b"vkEnumeratePhysicalDevices" PFN_vkEnumeratePhysicalDevices enumerate_physical_devices;
         b"vkGetPhysicalDeviceProperties" PFN_vkGetPhysicalDeviceProperties physical_properties;
+        b"vkGetPhysicalDeviceProperties2" PFN_vkGetPhysicalDeviceProperties2 physical_properties2;
         b"vkGetPhysicalDeviceQueueFamilyProperties" PFN_vkGetPhysicalDeviceQueueFamilyProperties queue_families;
         b"vkGetPhysicalDeviceMemoryProperties" PFN_vkGetPhysicalDeviceMemoryProperties memory_properties;
         b"vkEnumerateDeviceExtensionProperties" PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions;
