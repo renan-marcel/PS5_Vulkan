@@ -292,6 +292,15 @@ impl DynamicStructure {
         self.sizes
     }
 
+    /// Whether the next build may be a [`Rebuild::Update`].
+    pub fn allows_update(
+        &self,
+        geometry: &vk::AccelerationStructureGeometryKHR<'_>,
+        count: u32,
+    ) -> bool {
+        self.built.get() == Some((Shape::of(geometry), count))
+    }
+
     /// Build it in a frame, after everything that the frame wrote so far. What
     /// follows sees the new content. It keeps `used`, the structures of its
     /// instances, until the next time, and frames keep those that they need.
@@ -327,7 +336,7 @@ impl DynamicStructure {
         if room != self.shape || shape.last > self.shape.last || count > self.most {
             return Err(Error::Unsupported("geometry of a rebuild"));
         }
-        if how == Rebuild::Update && self.built.get() != Some((shape, count)) {
+        if how == Rebuild::Update && !self.allows_update(&geometry, count) {
             return Err(Error::Unsupported("update of another geometry"));
         }
         let api = inner.device.acceleration.as_ref();

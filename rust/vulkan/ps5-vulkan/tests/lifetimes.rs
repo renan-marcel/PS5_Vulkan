@@ -497,10 +497,12 @@ fn only_places_change_in_an_update() {
         |how, geometry, count| unsafe { shape.record(&mut frame, how, geometry, count, &[]) };
     use Rebuild::{Update, Whole};
     // There is nothing to update yet.
+    assert!(!shape.allows_update(&triangles(7), 12));
     assert_eq!(record(Update, triangles(7), 12), other);
     assert_eq!(record(Whole, triangles(7), 12), Ok(()));
     assert_eq!(record(Update, triangles(7), 12), Ok(()));
     assert_eq!(record(Update, triangles(7), 12), Ok(()));
+    assert!(shape.allows_update(&triangles(7), 12));
     // Another number of triangles or vertices needs a whole build.
     assert_eq!(record(Update, triangles(7), 11), other);
     assert_eq!(record(Update, triangles(6), 12), other);
