@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Owned Vulkan objects for one thread and one graphics queue.
+//! Owned Vulkan objects for one thread and one graphics queue. Only a [`Pen`]
+//! can go to another thread.
 //!
 //! - Every object keeps its parents alive and releases itself.
 //! - Swapchain images are borrowed. The swapchain owns them.
@@ -24,6 +25,7 @@ mod frame;
 mod instance;
 mod pipeline;
 mod resource;
+mod sheet;
 mod surface;
 
 pub use acceleration::AccelerationStructure;
@@ -40,6 +42,7 @@ pub use resource::{
     Binding, Block, Buffer, DescriptorLayout, DescriptorSet, Find, Held, Image, ImageInfo,
     ImagePart, Needs, Object, PipelineLayout, Place, Role, Sampler, Slot, level_extent, levels,
 };
+pub use sheet::{Pen, Sheet};
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
 
 /// Functions looked up before any object is created. A missing one is reported
@@ -139,6 +142,7 @@ pub mod required {
         c"vkGetQueryPoolResults",
         c"vkCmdResetQueryPool",
         c"vkCmdWriteTimestamp",
+        c"vkCmdExecuteCommands",
         c"vkCmdBeginRenderPass",
         c"vkCmdEndRenderPass",
         c"vkCmdBindPipeline",

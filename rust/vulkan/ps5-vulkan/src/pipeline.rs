@@ -274,6 +274,12 @@ fn specialization<'a>(
         .data(bytes)
 }
 
+impl Object for Pipeline {
+    fn hold(&self) -> Held {
+        Held(self.0.clone())
+    }
+}
+
 impl Pipeline {
     /// Compile a pipeline for `pass`.
     ///
