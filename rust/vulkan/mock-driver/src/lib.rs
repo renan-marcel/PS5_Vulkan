@@ -1412,7 +1412,7 @@ unsafe extern "system" fn cmd_bind_descriptor_sets(
     with(|s| {
         s.check("sets", layout.as_raw(), "PipelineLayout");
         for i in 0..count as usize {
-            let pool = unsafe { *sets.add(i) }.as_raw() - 1;
+            let pool = unsafe { *sets.add(i) }.as_raw() & 0xffff_ffff;
             s.check("sets", pool, "DescriptorPool");
             s.used.push(pool);
         }
