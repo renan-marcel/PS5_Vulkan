@@ -696,6 +696,20 @@ fn many_sets_share_a_pool() {
     handles.dedup();
     assert_eq!(handles.len(), 4);
 
+    // Commands can use each of them.
+    let whole = PipelineLayout::new(&device, &[&layout], &[]).unwrap();
+    let point = vk::PipelineBindPoint::GRAPHICS;
+    unsafe {
+        device.run(0, |api, commands| {
+            for set in sets.raw() {
+                api.cmd_bind_descriptor_sets(commands, point, whole.raw(), 0, &[*set], &[]);
+            }
+        })
+    }
+    .unwrap();
+    drop(whole);
+    assert!(report().problems.is_empty(), "{:?}", report().problems);
+
     // Whoever holds the sets may be a frame on the GPU.
     let held = sets.hold();
     let refused = |what| Err(Error::Unsupported(what));
