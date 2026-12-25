@@ -852,6 +852,21 @@ unsafe extern "system" fn create_graphics_pipelines(
                 s.problem("constants do not fill their data".into());
             }
         }
+        // Patches need their shaders, and these need to know the patches.
+        let patches = unsafe { info.p_input_assembly_state.as_ref() }
+            .is_some_and(|state| state.topology == vk::PrimitiveTopology::PATCH_LIST);
+        let shaders = (0..info.stage_count as usize)
+            .filter(|&i| {
+                let stage = unsafe { (*info.p_stages.add(i)).stage };
+                stage == vk::ShaderStageFlags::TESSELLATION_CONTROL
+                    || stage == vk::ShaderStageFlags::TESSELLATION_EVALUATION
+            })
+            .count();
+        let points = unsafe { info.p_tessellation_state.as_ref() }
+            .map_or(0, |state| state.patch_control_points);
+        if patches && (shaders != 2 || points == 0) || !patches && shaders > 0 {
+            s.problem("patches and tessellation shaders do not match".into());
+        }
         if info.render_pass != vk::RenderPass::null() {
             s.check("pipeline", info.render_pass.as_raw(), "RenderPass");
         }
@@ -1115,6 +1130,7 @@ unsafe extern "system" fn features(
         (*out).features.draw_indirect_first_instance = vk::TRUE;
         (*out).features.sample_rate_shading = vk::TRUE;
         (*out).features.large_points = vk::TRUE;
+        (*out).features.tessellation_shader = has(c"tessellationShader").into();
         let mut next = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
         while let Some(item) = next.as_mut() {
             if item.s_type == vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES {
