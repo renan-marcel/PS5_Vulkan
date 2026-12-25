@@ -72,6 +72,8 @@ struct State {
     /// Sizes of the buffers.
     sizes: BTreeMap<u64, u64>,
     bound: BTreeMap<u64, u64>,
+    /// The memory of each buffer and image, with the first byte and the end.
+    ranges: BTreeMap<u64, (u64, u64, u64)>,
     images: BTreeMap<u64, Vec<u64>>,
     views: BTreeMap<u64, u64>,
     targets: BTreeMap<u64, u64>,
@@ -88,6 +90,9 @@ struct State {
     fences: BTreeMap<u64, Vec<u64>>,
     signaled: BTreeMap<u64, bool>,
 }
+
+/// Of every buffer and image.
+const ALIGNMENT: u64 = 256;
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
@@ -206,6 +211,28 @@ impl State {
             self.problem(text);
         }
         self.objects.remove(&handle);
+        self.ranges.remove(&handle);
+    }
+
+    /// Put a buffer or an image into memory, which it must not share.
+    fn place(&mut self, object: u64, memory: u64, offset: u64, size: u64) {
+        let size = size.next_multiple_of(ALIGNMENT);
+        if !offset.is_multiple_of(ALIGNMENT) {
+            self.problem(format!("offset {offset} is not aligned"));
+        }
+        let room = self
+            .memory
+            .get(&memory)
+            .map_or(0, |words| words.len() as u64 * 4);
+        if offset + size > room {
+            self.problem("bound past the end of the memory".into());
+        }
+        let own = (memory, offset, offset + size);
+        let other = |o: &&(u64, u64, u64)| o.0 == memory && o.1 < own.2 && own.1 < o.2;
+        if self.ranges.values().any(|range| other(&range)) {
+            self.problem("two objects share memory".into());
+        }
+        self.ranges.insert(object, own);
     }
 
     fn mark(&mut self, handles: &[u64], busy: bool) {
@@ -1015,8 +1042,8 @@ unsafe extern "system" fn buffer_requirements(
 ) {
     let size = with(|s| s.sizes.get(&buffer.as_raw()).copied().unwrap_or(1));
     let needs = vk::MemoryRequirements {
-        size: size.next_multiple_of(256),
-        alignment: 256,
+        size: size.next_multiple_of(ALIGNMENT),
+        alignment: ALIGNMENT,
         memory_type_bits: 3,
     };
     unsafe { *out = needs };
@@ -1030,14 +1057,50 @@ unsafe extern "system" fn image_requirements(
     unsafe { buffer_requirements(vk::Device::null(), vk::Buffer::null(), out) };
 }
 
+unsafe extern "system" fn buffer_requirements_2(
+    device: vk::Device,
+    info: *const vk::BufferMemoryRequirementsInfo2<'_>,
+    out: *mut vk::MemoryRequirements2<'_>,
+) {
+    unsafe {
+        buffer_requirements(device, (*info).buffer, &mut (*out).memory_requirements);
+        shared(out);
+    }
+}
+
+unsafe extern "system" fn image_requirements_2(
+    device: vk::Device,
+    info: *const vk::ImageMemoryRequirementsInfo2<'_>,
+    out: *mut vk::MemoryRequirements2<'_>,
+) {
+    unsafe {
+        image_requirements(device, (*info).image, &mut (*out).memory_requirements);
+        shared(out);
+    }
+}
+
+/// Nothing needs memory of its own.
+unsafe fn shared(out: *mut vk::MemoryRequirements2<'_>) {
+    let mut next = unsafe { (*out).p_next.cast::<vk::BaseOutStructure<'_>>() };
+    while let Some(item) = unsafe { next.as_mut() } {
+        if item.s_type == vk::StructureType::MEMORY_DEDICATED_REQUIREMENTS {
+            let own = unsafe { &mut *next.cast::<vk::MemoryDedicatedRequirements<'_>>() };
+            own.prefers_dedicated_allocation = vk::FALSE;
+            own.requires_dedicated_allocation = vk::FALSE;
+        }
+        next = item.p_next;
+    }
+}
+
 unsafe extern "system" fn bind_image_memory(
     _: vk::Device,
     image: vk::Image,
     memory: vk::DeviceMemory,
-    _: u64,
+    offset: u64,
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkBindImageMemory");
+        s.place(image.as_raw(), memory.as_raw(), offset, 1);
         if let Some(object) = s.objects.get_mut(&image.as_raw()) {
             object.parents.push(memory.as_raw());
         }
@@ -1362,10 +1425,12 @@ unsafe extern "system" fn bind_buffer_memory(
     _: vk::Device,
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
-    _: u64,
+    offset: u64,
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkBindBufferMemory");
+        let size = s.sizes.get(&buffer.as_raw()).copied().unwrap_or(1);
+        s.place(buffer.as_raw(), memory.as_raw(), offset, size);
         s.bound.insert(buffer.as_raw(), memory.as_raw());
         if let Some(object) = s.objects.get_mut(&buffer.as_raw()) {
             object.parents.push(memory.as_raw());
@@ -1605,11 +1670,13 @@ unsafe extern "system" fn cmd_push_constants(
     data: *const c_void,
 ) {
     with(|s| {
-        if size < 12 {
-            s.problem("push constants are too short".into());
+        if size == 0 || !size.is_multiple_of(4) {
+            s.problem("push constants are not whole words".into());
             return;
         }
-        s.push = unsafe { data.cast::<[u32; 3]>().read_unaligned() };
+        for at in 0..s.push.len().min(size as usize / 4) {
+            s.push[at] = unsafe { data.cast::<u32>().add(at).read_unaligned() };
+        }
     });
 }
 
@@ -1755,6 +1822,8 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCreateBuffer" PFN_vkCreateBuffer create_buffer;
         b"vkDestroyBuffer" PFN_vkDestroyBuffer destroy_buffer;
         b"vkGetBufferMemoryRequirements" PFN_vkGetBufferMemoryRequirements buffer_requirements;
+        b"vkGetBufferMemoryRequirements2" PFN_vkGetBufferMemoryRequirements2 buffer_requirements_2;
+        b"vkGetImageMemoryRequirements2" PFN_vkGetImageMemoryRequirements2 image_requirements_2;
         b"vkAllocateMemory" PFN_vkAllocateMemory allocate_memory;
         b"vkFreeMemory" PFN_vkFreeMemory free_memory;
         b"vkBindBufferMemory" PFN_vkBindBufferMemory bind_buffer_memory;

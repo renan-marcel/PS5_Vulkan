@@ -502,3 +502,51 @@ fn invalid_arguments_are_refused() {
     ));
     clean();
 }
+
+/// Buffers may share one memory, but not the same bytes of it.
+#[test]
+fn shared_memory_is_checked() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    let api = device.raw();
+    let info = vk::BufferCreateInfo::default()
+        .size(300)
+        .usage(vk::BufferUsageFlags::STORAGE_BUFFER);
+    let buffers = [(); 4].map(|_| unsafe { api.create_buffer(&info, None) }.unwrap());
+    let mut own = vk::MemoryDedicatedRequirements::default().prefers_dedicated_allocation(true);
+    let mut needs = vk::MemoryRequirements2::default().push_next(&mut own);
+    let info = vk::BufferMemoryRequirementsInfo2::default().buffer(buffers[0]);
+    unsafe { api.get_buffer_memory_requirements2(&info, &mut needs) };
+    let (size, alignment) = (
+        needs.memory_requirements.size,
+        needs.memory_requirements.alignment,
+    );
+    assert_eq!((size, alignment), (512, 256));
+    assert_eq!(own.prefers_dedicated_allocation, vk::FALSE);
+    let info = vk::MemoryAllocateInfo::default().allocation_size(size * 2);
+    let memory = unsafe { api.allocate_memory(&info, None) }.unwrap();
+    let bind = |at: usize, offset| {
+        unsafe { api.bind_buffer_memory(buffers[at], memory, offset) }.unwrap();
+        report().problems
+    };
+    assert!(bind(0, 0).is_empty() && bind(1, size).is_empty());
+    assert_eq!(bind(2, 256), ["two objects share memory"]);
+    // The place is free again after its buffer is gone.
+    unsafe { api.destroy_buffer(buffers[1], None) };
+    unsafe { api.destroy_buffer(buffers[2], None) };
+    let last = bind(3, size + 100);
+    assert_eq!(
+        last[1..],
+        [
+            "offset 612 is not aligned",
+            "bound past the end of the memory"
+        ]
+    );
+    unsafe {
+        api.destroy_buffer(buffers[0], None);
+        api.destroy_buffer(buffers[3], None);
+        api.free_memory(memory, None);
+    }
+    drop(device);
+    drop(instance);
+    assert!(report().live.is_empty());
+}
