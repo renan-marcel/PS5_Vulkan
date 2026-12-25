@@ -17,6 +17,7 @@
 extern crate alloc;
 
 mod acceleration;
+mod cache;
 mod device;
 mod error;
 mod frame;
@@ -27,6 +28,7 @@ mod surface;
 
 pub use acceleration::AccelerationStructure;
 pub use ash::{self, vk};
+pub use cache::PipelineCache;
 pub use device::{Device, Memory};
 pub use error::{Error, Result};
 pub use frame::{Acquired, Failed, Frame, ImageUse, Pending, Recorded, Recording};
@@ -126,6 +128,9 @@ pub mod required {
         c"vkDestroyShaderModule",
         c"vkCreatePipelineLayout",
         c"vkDestroyPipelineLayout",
+        c"vkCreatePipelineCache",
+        c"vkDestroyPipelineCache",
+        c"vkGetPipelineCacheData",
         c"vkCreateGraphicsPipelines",
         c"vkCreateComputePipelines",
         c"vkDestroyPipeline",

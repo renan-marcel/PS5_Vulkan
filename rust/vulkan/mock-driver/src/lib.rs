@@ -384,6 +384,62 @@ creators! {
     create_query_pool "vkCreateQueryPool" QueryPoolCreateInfo QueryPool;
 }
 
+/// What this driver writes at the start of its cached code. The rest is one byte.
+fn cache_header() -> [u8; 32] {
+    let mut header = [7; 32];
+    for (to, word) in header.as_chunks_mut().0.iter_mut().zip([32_u32, 1, 0, 0]) {
+        *to = word.to_le_bytes();
+    }
+    header
+}
+
+unsafe extern "system" fn create_pipeline_cache(
+    device: vk::Device,
+    info: *const vk::PipelineCacheCreateInfo<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::PipelineCache,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreatePipelineCache");
+        let info = unsafe { &*info };
+        if info.initial_data_size > 0 {
+            let (data, size) = (info.p_initial_data.cast(), info.initial_data_size);
+            let data: &[u8] = unsafe { std::slice::from_raw_parts(data, size) };
+            if !data.starts_with(&cache_header()) {
+                s.problem("a pipeline cache of another driver".into());
+            }
+        }
+        let cache = s.create("PipelineCache", &[device.as_raw()]);
+        unsafe { *out = vk::PipelineCache::from_raw(cache) };
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn pipeline_cache_data(
+    _: vk::Device,
+    cache: vk::PipelineCache,
+    size: *mut usize,
+    out: *mut std::ffi::c_void,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetPipelineCacheData");
+        s.check("cache data", cache.as_raw(), "PipelineCache");
+        let mut data = cache_header().to_vec();
+        data.push(1);
+        unsafe {
+            if out.is_null() {
+                *size = data.len();
+            } else if *size < data.len() {
+                return vk::Result::INCOMPLETE;
+            } else {
+                *size = data.len();
+                out.cast::<u8>().copy_from(data.as_ptr(), data.len());
+            }
+        }
+        vk::Result::SUCCESS
+    })
+}
+
 destructors! {
     destroy_semaphore Semaphore;
     destroy_fence Fence;
@@ -398,6 +454,7 @@ destructors! {
     destroy_set_layout DescriptorSetLayout;
     destroy_descriptor_pool DescriptorPool;
     destroy_query_pool QueryPool;
+    destroy_pipeline_cache PipelineCache;
     destroy_pipeline Pipeline;
     destroy_framebuffer Framebuffer;
     destroy_image_view ImageView;
@@ -506,6 +563,7 @@ unsafe extern "system" fn physical_properties(
         *to = *from as c_char;
     }
     properties.limits.timestamp_period = 10.0;
+    properties.pipeline_cache_uuid = [7; 16];
     let samples = vk::SampleCountFlags::TYPE_1 | vk::SampleCountFlags::TYPE_4;
     properties.limits.framebuffer_color_sample_counts = samples;
     properties.limits.framebuffer_depth_sample_counts = samples;
@@ -865,7 +923,7 @@ unsafe extern "system" fn create_framebuffer(
 
 unsafe extern "system" fn create_graphics_pipelines(
     device: vk::Device,
-    _: vk::PipelineCache,
+    cache: vk::PipelineCache,
     _: u32,
     info: *const vk::GraphicsPipelineCreateInfo<'_>,
     _: *const vk::AllocationCallbacks<'_>,
@@ -874,6 +932,9 @@ unsafe extern "system" fn create_graphics_pipelines(
     with(|s| {
         attempt!(s, "vkCreateGraphicsPipelines");
         let info = unsafe { &*info };
+        if cache != vk::PipelineCache::null() {
+            s.check("pipeline", cache.as_raw(), "PipelineCache");
+        }
         for i in 0..info.stage_count as usize {
             let stage = unsafe { &*info.p_stages.add(i) };
             s.check("pipeline", stage.module.as_raw(), "ShaderModule");
@@ -1884,6 +1945,9 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCreatePipelineLayout" PFN_vkCreatePipelineLayout create_pipeline_layout;
         b"vkDestroyPipelineLayout" PFN_vkDestroyPipelineLayout destroy_pipeline_layout;
         b"vkCreateGraphicsPipelines" PFN_vkCreateGraphicsPipelines create_graphics_pipelines;
+        b"vkCreatePipelineCache" PFN_vkCreatePipelineCache create_pipeline_cache;
+        b"vkDestroyPipelineCache" PFN_vkDestroyPipelineCache destroy_pipeline_cache;
+        b"vkGetPipelineCacheData" PFN_vkGetPipelineCacheData pipeline_cache_data;
         b"vkCreateComputePipelines" PFN_vkCreateComputePipelines create_compute_pipelines;
         b"vkGetBufferDeviceAddress" PFN_vkGetBufferDeviceAddress buffer_address;
         b"vkCreateAccelerationStructureKHR" PFN_vkCreateAccelerationStructureKHR create_structure;

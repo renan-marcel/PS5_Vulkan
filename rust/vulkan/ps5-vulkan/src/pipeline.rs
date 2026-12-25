@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    Device, Error, Frame, Held, Object, PipelineLayout, Result, Swapchain, SwapchainImage,
+    Device, Error, Frame, Held, Object, PipelineCache, PipelineLayout, Result, Swapchain,
+    SwapchainImage,
     device::{DeviceInner, same},
     error::Named,
     resource::LayoutInner,
@@ -346,7 +347,24 @@ impl Pipeline {
         shaders: &[Stage<'_>],
         info: vk::GraphicsPipelineCreateInfo<'_>,
     ) -> Result<Self> {
+        unsafe { Self::cached(layout, shaders, info, None) }
+    }
+
+    /// The same, looking for the code in a cache first and adding it there.
+    ///
+    /// # Safety
+    /// As for [`Pipeline::graphics`].
+    pub unsafe fn cached(
+        layout: &PipelineLayout,
+        shaders: &[Stage<'_>],
+        info: vk::GraphicsPipelineCreateInfo<'_>,
+        cache: Option<&PipelineCache>,
+    ) -> Result<Self> {
         let device = &layout.0.device;
+        if let Some(cache) = cache {
+            same(device, cache.device())?;
+        }
+        let cache = cache.map_or(vk::PipelineCache::null(), PipelineCache::raw);
         let api = &device.raw;
         let mut modules = Vec::with_capacity(shaders.len());
         for shader in shaders {
@@ -367,10 +385,9 @@ impl Pipeline {
             .collect();
         let create = info.stages(&stages).layout(layout.0.raw);
         // On failure the returned handles are meaningless. Read none of them.
-        let list =
-            unsafe { api.create_graphics_pipelines(vk::PipelineCache::null(), &[create], None) }
-                .map_err(|(_, result)| result)
-                .named("vkCreateGraphicsPipelines")?;
+        let list = unsafe { api.create_graphics_pipelines(cache, &[create], None) }
+            .map_err(|(_, result)| result)
+            .named("vkCreateGraphicsPipelines")?;
         Ok(Self(Rc::new(PipelineInner {
             raw: list[0],
             point: vk::PipelineBindPoint::GRAPHICS,

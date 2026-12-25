@@ -4,8 +4,8 @@
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     AccelerationStructure, Binding, Block, Buffer, DescriptorLayout, DescriptorSet, Device, Error,
-    Image, ImageInfo, ImagePart, Instance, Output, Pipeline, PipelineLayout, Place, Role, Sampler,
-    Slot, Stage, level_extent, vk,
+    Image, ImageInfo, ImagePart, Instance, Output, Pipeline, PipelineCache, PipelineLayout, Place,
+    Role, Sampler, Slot, Stage, level_extent, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -38,6 +38,50 @@ fn device(plan: Plan) -> Result<(Instance, Device), Error> {
     let instance = unsafe { Instance::new(lookup, c"test", Output::Headless) }?;
     let device = Device::new(&instance.physical_device()?)?;
     Ok((instance, device))
+}
+
+/// Fill a cache, take its data, and start another one with it.
+fn cache(plan: Plan) -> Result<Vec<u8>, Error> {
+    let (instance, device) = device(plan)?;
+    let first = PipelineCache::new(&device)?;
+    let layout = PipelineLayout::new(&device, &[], &[])?;
+    let shaders = [Stage::new(vk::ShaderStageFlags::VERTEX, &[0x0723_0203])];
+    let info = vk::GraphicsPipelineCreateInfo::default();
+    let pipeline = unsafe { Pipeline::cached(&layout, &shaders, info, Some(&first)) }?;
+    let data = first.data()?;
+    // A pipeline does not need its cache any more.
+    drop(first);
+    drop(pipeline);
+    let gpu = instance.physical_device()?;
+    assert!(PipelineCache::fits(&gpu, &data));
+    // Another size, version, vendor, device or driver.
+    for at in [0, 4, 8, 12, 16, 31] {
+        let mut other = data.clone();
+        other[at] ^= 0x40;
+        assert!(!PipelineCache::fits(&gpu, &other), "byte {at}");
+        let refused = unsafe { PipelineCache::load(&device, &other) };
+        assert!(matches!(refused, Err(Error::Unsupported(_))));
+    }
+    for length in [0, 3, 4, 16, 31] {
+        assert!(!PipelineCache::fits(&gpu, &data[..length]));
+    }
+    unsafe { PipelineCache::load(&device, &data) }?;
+    Ok(data)
+}
+
+#[test]
+fn a_cache_moves_to_another_run() {
+    assert_eq!(cache(Plan::default()).unwrap().len(), 33);
+    clean();
+    let done = report();
+    for (at, name) in done.calls.iter().enumerate() {
+        let plan = Plan {
+            fail: Some((at, vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
+            ..Plan::default()
+        };
+        assert!(cache(plan).is_err(), "call {at} {name}");
+        clean();
+    }
 }
 
 #[test]
