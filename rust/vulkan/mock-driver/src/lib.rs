@@ -81,8 +81,10 @@ struct State {
     targets: BTreeMap<u64, u64>,
     pictures: BTreeMap<u64, Picture>,
     ticks: u64,
-    /// Length of the pool that was reset last, and the queries written since.
-    queries: (u32, u32),
+    /// Length of each pool that was reset, and the queries written since.
+    queries: BTreeMap<u64, (u32, u32)>,
+    /// Pools that count, and whether they are done.
+    counts: BTreeMap<u64, bool>,
     // Recording. One command buffer at a time is enough.
     recording: bool,
     /// Secondary command buffers, and whether they are finished.
@@ -1280,6 +1282,8 @@ unsafe extern "system" fn features(
         (*out).features.draw_indirect_first_instance = vk::TRUE;
         (*out).features.sample_rate_shading = vk::TRUE;
         (*out).features.large_points = vk::TRUE;
+        (*out).features.geometry_shader = vk::TRUE;
+        (*out).features.pipeline_statistics_query = has(c"pipelineStatisticsQuery").into();
         (*out).features.tessellation_shader = has(c"tessellationShader").into();
         let mut next = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
         while let Some(item) = next.as_mut() {
@@ -1727,17 +1731,27 @@ unsafe extern "system" fn fence_status(_: vk::Device, fence: vk::Fence) -> vk::R
 
 unsafe extern "system" fn query_results(
     _: vk::Device,
-    _: vk::QueryPool,
+    pool: vk::QueryPool,
     first: u32,
     count: u32,
-    _: usize,
+    size: usize,
     out: *mut c_void,
     _: u64,
     _: vk::QueryResultFlags,
 ) -> vk::Result {
     with(|s| {
         attempt!(s, "vkGetQueryPoolResults");
-        if first + count > s.queries.1 {
+        if let Some(done) = s.counts.get(&pool.as_raw()) {
+            if !done {
+                return vk::Result::NOT_READY;
+            }
+            for i in 0..size / 8 {
+                unsafe { *out.cast::<u64>().add(i) = 1000 + i as u64 };
+            }
+            return vk::Result::SUCCESS;
+        }
+        let (_, written) = s.queries.get(&pool.as_raw()).copied().unwrap_or_default();
+        if first + count > written {
             return vk::Result::NOT_READY;
         }
         // 1 ms between two of them, at 10 ns per tick.
@@ -1757,7 +1771,8 @@ unsafe extern "system" fn cmd_reset_query_pool(
 ) {
     with(|s| {
         s.used.push(pool.as_raw());
-        s.queries = (count, 0);
+        s.queries.insert(pool.as_raw(), (count, 0));
+        s.counts.remove(&pool.as_raw());
     });
 }
 
@@ -1770,10 +1785,34 @@ unsafe extern "system" fn cmd_write_timestamp(
     with(|s| {
         s.check("timestamp", pool.as_raw(), "QueryPool");
         // Each query once, in order.
-        if query >= s.queries.0 || query != s.queries.1 {
-            s.problem(format!("timestamp {query} after {:?}", s.queries));
+        let state = s.queries.get(&pool.as_raw()).copied().unwrap_or_default();
+        if query >= state.0 || query != state.1 {
+            s.problem(format!("timestamp {query} after {state:?}"));
         }
-        s.queries.1 = query + 1;
+        s.queries.insert(pool.as_raw(), (state.0, query + 1));
+    });
+}
+
+unsafe extern "system" fn cmd_begin_query(
+    _: vk::CommandBuffer,
+    pool: vk::QueryPool,
+    query: u32,
+    _: vk::QueryControlFlags,
+) {
+    with(|s| {
+        s.check("query", pool.as_raw(), "QueryPool");
+        let reset = s.queries.get(&pool.as_raw()).is_some_and(|q| query < q.0);
+        if !reset || s.counts.insert(pool.as_raw(), false).is_some() {
+            s.problem(format!("query {query} begins without a reset"));
+        }
+    });
+}
+
+unsafe extern "system" fn cmd_end_query(_: vk::CommandBuffer, pool: vk::QueryPool, query: u32) {
+    with(|s| {
+        if s.counts.insert(pool.as_raw(), true) != Some(false) {
+            s.problem(format!("query {query} ends without a start"));
+        }
     });
 }
 
@@ -2016,6 +2055,8 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkGetQueryPoolResults" PFN_vkGetQueryPoolResults query_results;
         b"vkCmdResetQueryPool" PFN_vkCmdResetQueryPool cmd_reset_query_pool;
         b"vkCmdWriteTimestamp" PFN_vkCmdWriteTimestamp cmd_write_timestamp;
+        b"vkCmdBeginQuery" PFN_vkCmdBeginQuery cmd_begin_query;
+        b"vkCmdEndQuery" PFN_vkCmdEndQuery cmd_end_query;
         b"vkCmdBeginRenderPass" PFN_vkCmdBeginRenderPass cmd_begin_render_pass;
         b"vkCmdEndRenderPass" PFN_vkCmdEndRenderPass cmd_end_render_pass;
         b"vkCmdBindPipeline" PFN_vkCmdBindPipeline cmd_bind_pipeline;

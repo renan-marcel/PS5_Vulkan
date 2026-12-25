@@ -541,6 +541,98 @@ impl Timestamps {
     }
 }
 
+struct CountersInner {
+    raw: vk::QueryPool,
+    what: vk::QueryPipelineStatisticFlags,
+    device: Rc<DeviceInner>,
+}
+
+impl Drop for CountersInner {
+    fn drop(&mut self) {
+        self.device
+            .release(|raw| unsafe { raw.destroy_query_pool(self.raw, None) });
+    }
+}
+
+/// How much the GPU did for some commands, such as the triangles that it drew.
+pub struct Counters(Rc<CountersInner>);
+
+impl Object for Counters {
+    fn hold(&self) -> Held {
+        Held(self.0.clone())
+    }
+}
+
+impl Counters {
+    /// The most numbers of one object.
+    pub const MOST: usize = 16;
+
+    /// Count these things.
+    ///
+    /// # Safety
+    /// The device must have the feature `pipelineStatisticsQuery`, and those of
+    /// the shader stages in `what`.
+    pub unsafe fn new(device: &Device, what: vk::QueryPipelineStatisticFlags) -> Result<Self> {
+        if what.is_empty() || what.as_raw().count_ones() as usize > Self::MOST {
+            return Err(Error::Unsupported("counters"));
+        }
+        let info = vk::QueryPoolCreateInfo::default()
+            .query_type(vk::QueryType::PIPELINE_STATISTICS)
+            .query_count(1)
+            .pipeline_statistics(what);
+        let raw =
+            unsafe { device.0.raw.create_query_pool(&info, None) }.named("vkCreateQueryPool")?;
+        Ok(Self(Rc::new(CountersInner {
+            raw,
+            what,
+            device: device.0.clone(),
+        })))
+    }
+
+    /// Count from here on.
+    ///
+    /// # Safety
+    /// `commands` must be recording outside a render pass, once per submission,
+    /// and [`end`](Self::end) must follow, also outside. This must live until the
+    /// GPU finished. The commands between them must have no stage that these
+    /// counters forbid.
+    pub unsafe fn begin(&self, api: &ash::Device, commands: vk::CommandBuffer) {
+        let none = vk::QueryControlFlags::empty();
+        unsafe {
+            api.cmd_reset_query_pool(commands, self.0.raw, 0, 1);
+            api.cmd_begin_query(commands, self.0.raw, 0, none);
+        }
+    }
+
+    /// Stop counting.
+    ///
+    /// # Safety
+    /// After [`begin`](Self::begin) in the same commands.
+    pub unsafe fn end(&self, api: &ash::Device, commands: vk::CommandBuffer) {
+        unsafe { api.cmd_end_query(commands, self.0.raw, 0) };
+    }
+
+    /// The numbers, from the lowest flag to the highest. Never waits: a missing
+    /// count is an error.
+    ///
+    /// # Safety
+    /// The commands must have been submitted, and nothing may write the counters now.
+    pub unsafe fn read(&self) -> Result<Vec<u64>> {
+        let mut all = [[0u64; Self::MOST]; 1];
+        let count = self.0.what.as_raw().count_ones() as usize;
+        unsafe {
+            self.0.device.raw.get_query_pool_results(
+                self.0.raw,
+                0,
+                &mut all,
+                vk::QueryResultFlags::TYPE_64,
+            )
+        }
+        .named("vkGetQueryPoolResults")?;
+        Ok(all[0][..count].to_vec())
+    }
+}
+
 /// The counter may wrap at its advertised width.
 fn elapsed(begin: u64, end: u64, bits: u32, period: f64) -> u64 {
     let mask = if bits >= 64 {

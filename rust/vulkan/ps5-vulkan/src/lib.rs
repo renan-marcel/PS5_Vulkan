@@ -36,7 +36,8 @@ pub use error::{Error, Result};
 pub use frame::{Acquired, Failed, Frame, ImageUse, Pending, Recorded, Recording};
 pub use instance::{DisplayMode, Instance, Output, PhysicalDevice};
 pub use pipeline::{
-    Contents, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage, Timestamps,
+    Contents, Counters, Framebuffer, ImageView, Pipeline, PipelineInfo, RenderPass, Stage,
+    Timestamps,
 };
 pub use resource::{
     Binding, Block, Buffer, DescriptorLayout, DescriptorSet, DescriptorSets, Find, Held, Image,
@@ -144,6 +145,8 @@ pub mod required {
         c"vkGetQueryPoolResults",
         c"vkCmdResetQueryPool",
         c"vkCmdWriteTimestamp",
+        c"vkCmdBeginQuery",
+        c"vkCmdEndQuery",
         c"vkCmdExecuteCommands",
         c"vkCmdBeginRenderPass",
         c"vkCmdEndRenderPass",
