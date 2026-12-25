@@ -4,8 +4,9 @@
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     AccelerationStructure, Binding, Block, Buffer, Counters, DescriptorLayout, DescriptorSet,
-    DescriptorSets, Device, Error, Image, ImageInfo, ImagePart, Instance, Object, Output, Pipeline,
-    PipelineCache, PipelineLayout, Place, Role, Sampler, Slot, Stage, level_extent, vk,
+    DescriptorSets, Device, Error, Hit, Image, ImageInfo, ImagePart, Instance, Object, Output,
+    Pipeline, PipelineCache, PipelineLayout, Place, RayGroups, RayLimits, RayPipeline, Role,
+    Sampler, Slot, Stage, level_extent, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -516,7 +517,7 @@ fn invalid_arguments_are_refused() {
         assert_eq!(result.err(), refused("descriptor slots"));
     }
     let layout = DescriptorLayout::new(&device, &SLOTS[..1]).unwrap();
-    // Only devices for acceleration structures know the address of a buffer.
+    // Only devices that asked for it know the address of a buffer.
     let address = usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
     let result = Buffer::new(&device, 8, address, Place::Host);
     assert_eq!(result.err(), refused("buffer address"));
@@ -811,5 +812,218 @@ fn counters_count_once_per_run() {
     drop(counters);
     assert!(report().live.contains(&"QueryPool"));
     drop((held, device, instance));
+    clean();
+}
+
+/// A device with ray tracing pipelines.
+fn pipeline_device(plan: Plan) -> Result<(Instance, Device), Error> {
+    use ps5_vulkan::ash::khr;
+    reset(plan);
+    let instance = unsafe { Instance::new(lookup, c"test", Output::Headless) }?;
+    let mut newer = vk::PhysicalDeviceVulkan12Features::default().buffer_device_address(true);
+    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut newer);
+    let names = [
+        khr::deferred_host_operations::NAME,
+        khr::acceleration_structure::NAME,
+        khr::ray_tracing_pipeline::NAME,
+    ];
+    let device = Device::with_features(&instance.physical_device()?, &names, &mut features)?;
+    Ok((instance, device))
+}
+
+const RAYS: [vk::ShaderStageFlags; 6] = [
+    vk::ShaderStageFlags::RAYGEN_KHR,
+    vk::ShaderStageFlags::MISS_KHR,
+    vk::ShaderStageFlags::CLOSEST_HIT_KHR,
+    vk::ShaderStageFlags::ANY_HIT_KHR,
+    vk::ShaderStageFlags::INTERSECTION_KHR,
+    vk::ShaderStageFlags::CALLABLE_KHR,
+];
+const ONE_HIT: Hit = Hit {
+    closest: Some(2),
+    any: None,
+    shape: None,
+};
+const SIMPLE: RayGroups<'_> = RayGroups {
+    first: &[0],
+    miss: &[1],
+    hit: &[ONE_HIT],
+    call: &[],
+};
+
+fn rays(device: &Device, groups: &RayGroups<'_>, depth: u32) -> Result<RayPipeline, Error> {
+    let layout = PipelineLayout::new(device, &[], &[])?;
+    let shaders = RAYS.map(|stage| Stage::new(stage, &[0]));
+    unsafe { RayPipeline::new(&layout, &shaders, groups, depth, None) }
+}
+
+#[test]
+fn rays_have_a_pipeline_and_a_table() {
+    let (instance, device) = pipeline_device(Plan::default()).unwrap();
+    let boxes = Hit {
+        closest: Some(2),
+        any: Some(3),
+        shape: Some(4),
+    };
+    let every = RayGroups {
+        first: &[0, 0],
+        miss: &[1, 1, 1],
+        hit: &[ONE_HIT, boxes],
+        call: &[5],
+    };
+    for groups in [SIMPLE, every, RayGroups { hit: &[], ..SIMPLE }] {
+        let pipeline = rays(&device, &groups, 1).unwrap();
+        for first in 0..groups.first.len() as u32 {
+            let run = |_: &_, commands| unsafe {
+                pipeline.trace(commands, first, [64, 32, 1]).unwrap();
+                let none = pipeline.trace(commands, 2, [64, 32, 1]);
+                assert_eq!(none, Err(Error::Unsupported("first shader of the rays")));
+                let many = pipeline.trace(commands, first, [1 << 23, 4, 1]);
+                assert_eq!(many, Err(Error::Unsupported("number of rays")));
+            };
+            unsafe { device.run(0, run) }.unwrap();
+        }
+        assert_eq!(report().calls.last(), Some(&"vkWaitForFences"));
+        assert!(pipeline.table_size() > 0);
+        // Whoever uses it keeps the pipeline and the table.
+        let held = pipeline.hold();
+        drop(pipeline);
+        assert!(report().live.contains(&"Pipeline"));
+        drop(held);
+        assert!(!report().live.contains(&"Pipeline"));
+    }
+    drop((device, instance));
+    clean();
+}
+
+#[test]
+fn wrong_ray_groups_are_refused() {
+    let (instance, device) = pipeline_device(Plan::default()).unwrap();
+    let refused = |what| Some(Error::Unsupported(what));
+    let wrong = "shaders of a ray group";
+    let hit = |hit| {
+        rays(
+            &device,
+            &RayGroups {
+                hit: &[hit],
+                ..SIMPLE
+            },
+            1,
+        )
+        .err()
+    };
+    assert_eq!(
+        rays(
+            &device,
+            &RayGroups {
+                first: &[],
+                ..SIMPLE
+            },
+            1
+        )
+        .err(),
+        refused(wrong)
+    );
+    assert_eq!(
+        rays(
+            &device,
+            &RayGroups {
+                miss: &[2],
+                ..SIMPLE
+            },
+            1
+        )
+        .err(),
+        refused(wrong)
+    );
+    assert_eq!(
+        rays(
+            &device,
+            &RayGroups {
+                miss: &[6],
+                ..SIMPLE
+            },
+            1
+        )
+        .err(),
+        refused(wrong)
+    );
+    assert_eq!(
+        hit(Hit {
+            any: Some(2),
+            ..ONE_HIT
+        }),
+        refused(wrong)
+    );
+    assert_eq!(
+        hit(Hit {
+            shape: Some(0),
+            ..ONE_HIT
+        }),
+        refused(wrong)
+    );
+    for depth in [0, 2] {
+        let result = rays(&device, &SIMPLE, depth).err();
+        assert_eq!(result, refused("depth of the rays"));
+    }
+    assert_eq!(RayLimits::of(&device).depth, 1);
+    drop((device, instance));
+    clean();
+
+    // The rest of the crate works without them.
+    let (instance, device) = tracing_device(Plan::default()).unwrap();
+    let result = rays(&device, &SIMPLE, 1).err();
+    assert_eq!(result, refused("ray tracing pipelines"));
+    drop((device, instance));
+    clean();
+    let without = || Plan {
+        without: Some(ps5_vulkan::ash::khr::ray_tracing_pipeline::NAME),
+        ..Plan::default()
+    };
+    let missing = pipeline_device(without()).err();
+    assert!(
+        matches!(missing, Some(Error::MissingExtension(_))),
+        "{missing:?}"
+    );
+    let (instance, device) = tracing_device(without()).unwrap();
+    assert_eq!(RayLimits::of(&device), RayLimits::default());
+    drop((device, instance));
+}
+
+#[test]
+fn every_failure_of_a_ray_pipeline_cleans_up() {
+    let all = |plan| -> Result<(), Error> {
+        let (_instance, device) = pipeline_device(plan)?;
+        rays(&device, &SIMPLE, 1).map(drop)
+    };
+    all(Plan::default()).unwrap();
+    let calls = report().calls;
+    assert!(calls.contains(&"vkGetRayTracingShaderGroupHandlesKHR"));
+    for (at, call) in calls.into_iter().enumerate() {
+        let result = vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+        let plan = Plan {
+            fail: Some((at, result)),
+            ..Plan::default()
+        };
+        assert_eq!(all(plan), Err(Error::Vulkan { call, result }));
+        clean();
+    }
+}
+
+#[test]
+fn addresses_need_no_acceleration_structures() {
+    reset(Plan::default());
+    let instance = unsafe { Instance::new(lookup, c"test", Output::Headless) }.unwrap();
+    let gpu = instance.physical_device().unwrap();
+    let mut newer = vk::PhysicalDeviceVulkan12Features::default().buffer_device_address(true);
+    let mut other = vk::PhysicalDeviceVulkan13Features::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut newer)
+        .push_next(&mut other);
+    let device = Device::with_features(&gpu, &[], &mut features).unwrap();
+    let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+    let buffer = Buffer::new(&device, 8, usage, Place::Host).unwrap();
+    assert!(buffer.address().unwrap() != 0);
+    drop((buffer, device, gpu, instance));
     clean();
 }

@@ -27,6 +27,9 @@ pub(crate) struct DeviceInner {
     pub swapchain: khr::swapchain::Device,
     /// Present if its extension is enabled.
     pub acceleration: Option<khr::acceleration_structure::Device>,
+    pub tracing: Option<khr::ray_tracing_pipeline::Device>,
+    /// Whether buffers have addresses.
+    pub addresses: bool,
     pub queue: vk::Queue,
     pub family: u32,
     /// Memory types that are both host visible and coherent.
@@ -85,6 +88,32 @@ impl Drop for DeviceInner {
         // Each frame proved its own completion before letting go of the device.
         self.release(|raw| unsafe { raw.destroy_device(None) });
     }
+}
+
+/// Whether the features ask for addresses of buffers.
+fn wants_addresses(features: &vk::PhysicalDeviceFeatures2<'_>) -> bool {
+    let mut next = features
+        .p_next
+        .cast_const()
+        .cast::<vk::BaseInStructure<'_>>();
+    // Each structure in the chain is alive and starts with its type.
+    while let Some(item) = unsafe { next.as_ref() } {
+        let on = match item.s_type {
+            vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_2_FEATURES => unsafe {
+                (*next.cast::<vk::PhysicalDeviceVulkan12Features<'_>>()).buffer_device_address
+            },
+            vk::StructureType::PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES => unsafe {
+                (*next.cast::<vk::PhysicalDeviceBufferDeviceAddressFeatures<'_>>())
+                    .buffer_device_address
+            },
+            _ => vk::FALSE,
+        };
+        if on == vk::TRUE {
+            return true;
+        }
+        next = item.p_next;
+    }
+    false
 }
 
 /// A logical device with one graphics queue.
@@ -147,18 +176,26 @@ impl Device {
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
         let enabled: Vec<_> = names().map(CStr::as_ptr).collect();
+        let acceleration = extensions.contains(&khr::acceleration_structure::NAME);
+        // Acceleration structures need them, and other uses ask for them.
+        let addresses = acceleration || wants_addresses(features);
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&enabled)
             .push_next(features);
         let raw =
             unsafe { api.create_device(physical.raw, &info, None) }.named("vkCreateDevice")?;
-        let acceleration = extensions.contains(&khr::acceleration_structure::NAME);
-        let more = match acceleration {
-            true => required::ACCELERATION,
+        let tracing = extensions.contains(&khr::ray_tracing_pipeline::NAME);
+        let more = |wanted: bool, names: &'static [&'static CStr]| match wanted {
+            true => names,
             false => &[],
         };
-        for name in required::DEVICE.iter().chain(more) {
+        let more = [
+            more(addresses, required::ADDRESSES),
+            more(acceleration, required::ACCELERATION),
+            more(tracing, required::TRACING),
+        ];
+        for name in required::DEVICE.iter().chain(more.into_iter().flatten()) {
             if unsafe { api.get_device_proc_addr(raw.handle(), name.as_ptr()) }.is_none() {
                 if *name == required::DEVICE[0] {
                     // The device cannot be destroyed, so the instance has to stay.
@@ -174,6 +211,8 @@ impl Device {
             queue: unsafe { raw.get_device_queue(family, 0) },
             swapchain: khr::swapchain::Device::new(api, &raw),
             acceleration: acceleration.then(|| khr::acceleration_structure::Device::new(api, &raw)),
+            tracing: tracing.then(|| khr::ray_tracing_pipeline::Device::new(api, &raw)),
+            addresses,
             raw,
             family,
             host_types: types(

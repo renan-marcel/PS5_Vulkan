@@ -515,6 +515,7 @@ unsafe extern "system" fn enumerate_device_extensions(
                         ash::khr::deferred_host_operations::NAME,
                         ash::khr::acceleration_structure::NAME,
                         ash::khr::ray_query::NAME,
+                        ash::khr::ray_tracing_pipeline::NAME,
                         ash::ext::mesh_shader::NAME,
                     ],
                 ),
@@ -569,6 +570,8 @@ unsafe extern "system" fn physical_properties(
         *to = *from as c_char;
     }
     properties.limits.timestamp_period = 10.0;
+    properties.limits.max_compute_work_group_count = [65535; 3];
+    properties.limits.max_compute_work_group_size = [128; 3];
     properties.limits.min_uniform_buffer_offset_alignment = 64;
     properties.pipeline_cache_uuid = [7; 16];
     let samples = vk::SampleCountFlags::TYPE_1 | vk::SampleCountFlags::TYPE_4;
@@ -577,12 +580,29 @@ unsafe extern "system" fn physical_properties(
     unsafe { *out = properties };
 }
 
-/// Knows none of the structures that may be chained.
+/// Of the structures that may be chained, it knows the one for ray tracing.
 unsafe extern "system" fn physical_properties2(
     gpu: vk::PhysicalDevice,
     out: *mut vk::PhysicalDeviceProperties2<'_>,
 ) {
-    unsafe { physical_properties(gpu, &raw mut (*out).properties) };
+    let has = with(|s| s.plan.without) != Some(ash::khr::ray_tracing_pipeline::NAME);
+    unsafe {
+        physical_properties(gpu, &raw mut (*out).properties);
+        let mut next = (*out).p_next.cast::<vk::BaseOutStructure<'_>>();
+        while let Some(item) = next.as_mut() {
+            let kind = vk::StructureType::PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
+            if item.s_type == kind && has {
+                let own = next.cast::<vk::PhysicalDeviceRayTracingPipelinePropertiesKHR<'_>>();
+                (*own).shader_group_handle_size = HANDLE as u32;
+                (*own).shader_group_handle_alignment = 32;
+                (*own).shader_group_base_alignment = TABLE as u32;
+                (*own).max_shader_group_stride = 4096;
+                (*own).max_ray_recursion_depth = 1;
+                (*own).max_ray_dispatch_invocation_count = 1 << 24;
+            }
+            next = item.p_next;
+        }
+    }
 }
 
 unsafe extern "system" fn queue_families(
@@ -1000,6 +1020,94 @@ unsafe extern "system" fn create_compute_pipelines(
     })
 }
 
+/// Bytes that name a group of shaders.
+const HANDLE: usize = 32;
+/// What the parts of a table are aligned to.
+const TABLE: u64 = 64;
+
+unsafe extern "system" fn create_ray_pipelines(
+    device: vk::Device,
+    _: vk::DeferredOperationKHR,
+    cache: vk::PipelineCache,
+    _: u32,
+    info: *const vk::RayTracingPipelineCreateInfoKHR<'_>,
+    _: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::Pipeline,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkCreateRayTracingPipelinesKHR");
+        let info = unsafe { &*info };
+        if cache != vk::PipelineCache::null() {
+            s.check("pipeline", cache.as_raw(), "PipelineCache");
+        }
+        for i in 0..info.stage_count as usize {
+            let module = unsafe { (*info.p_stages.add(i)).module };
+            s.check("pipeline", module.as_raw(), "ShaderModule");
+        }
+        for i in 0..info.group_count as usize {
+            let group = unsafe { &*info.p_groups.add(i) };
+            let general = group.general_shader != vk::SHADER_UNUSED_KHR;
+            if general != (group.ty == vk::RayTracingShaderGroupTypeKHR::GENERAL) {
+                s.problem(format!("shaders of group {i} do not fit its kind"));
+            }
+        }
+        let pipeline = s.create("Pipeline", &[device.as_raw(), info.layout.as_raw()]);
+        unsafe { *out = vk::Pipeline::from_raw(pipeline) };
+        vk::Result::SUCCESS
+    })
+}
+
+/// Each handle is full of the number of its group, from one.
+unsafe extern "system" fn group_handles(
+    _: vk::Device,
+    pipeline: vk::Pipeline,
+    first: u32,
+    count: u32,
+    size: usize,
+    out: *mut c_void,
+) -> vk::Result {
+    with(|s| {
+        attempt!(s, "vkGetRayTracingShaderGroupHandlesKHR");
+        s.check("handles", pipeline.as_raw(), "Pipeline");
+        if size != count as usize * HANDLE {
+            s.problem(format!("{size} bytes for {count} handles"));
+        }
+        for i in 0..size {
+            let group = first as usize + i / HANDLE + 1;
+            unsafe { *out.cast::<u8>().add(i) = group as u8 };
+        }
+        vk::Result::SUCCESS
+    })
+}
+
+unsafe extern "system" fn cmd_trace_rays(
+    _: vk::CommandBuffer,
+    start: *const vk::StridedDeviceAddressRegionKHR,
+    miss: *const vk::StridedDeviceAddressRegionKHR,
+    hit: *const vk::StridedDeviceAddressRegionKHR,
+    call: *const vk::StridedDeviceAddressRegionKHR,
+    _: u32,
+    _: u32,
+    _: u32,
+) {
+    let parts = [start, miss, hit, call].map(|part| unsafe { *part });
+    with(|s| {
+        if parts[0].size != parts[0].stride || parts[0].size == 0 {
+            s.problem("first part of the ray table".into());
+        }
+        for part in parts {
+            let (address, stride) = (part.device_address, part.stride);
+            let empty = part.size == 0;
+            if !address.is_multiple_of(TABLE)
+                || !stride.is_multiple_of(32)
+                || empty != (address == 0)
+            {
+                s.problem(format!("ray table at {address} with {stride}"));
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn buffer_address(
     _: vk::Device,
     info: *const vk::BufferDeviceAddressInfo<'_>,
@@ -1309,6 +1417,12 @@ unsafe extern "system" fn features(
             {
                 let features = next.cast::<vk::PhysicalDeviceRayQueryFeaturesKHR<'_>>();
                 (*features).ray_query = vk::TRUE;
+            }
+            if item.s_type == vk::StructureType::PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR
+                && has(ash::khr::ray_tracing_pipeline::NAME)
+            {
+                let features = next.cast::<vk::PhysicalDeviceRayTracingPipelineFeaturesKHR<'_>>();
+                (*features).ray_tracing_pipeline = vk::TRUE;
             }
             if item.s_type == vk::StructureType::PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
                 && has(ash::ext::mesh_shader::NAME)
@@ -2040,6 +2154,9 @@ fn find(name: *const c_char) -> vk::PFN_vkVoidFunction {
         b"vkCmdExecuteCommands" PFN_vkCmdExecuteCommands execute_commands;
         b"vkCreateComputePipelines" PFN_vkCreateComputePipelines create_compute_pipelines;
         b"vkGetBufferDeviceAddress" PFN_vkGetBufferDeviceAddress buffer_address;
+        b"vkCreateRayTracingPipelinesKHR" PFN_vkCreateRayTracingPipelinesKHR create_ray_pipelines;
+        b"vkGetRayTracingShaderGroupHandlesKHR" PFN_vkGetRayTracingShaderGroupHandlesKHR group_handles;
+        b"vkCmdTraceRaysKHR" PFN_vkCmdTraceRaysKHR cmd_trace_rays;
         b"vkCreateAccelerationStructureKHR" PFN_vkCreateAccelerationStructureKHR create_structure;
         b"vkDestroyAccelerationStructureKHR" PFN_vkDestroyAccelerationStructureKHR destroy_structure;
         b"vkGetAccelerationStructureBuildSizesKHR" PFN_vkGetAccelerationStructureBuildSizesKHR structure_sizes;

@@ -27,6 +27,7 @@ mod pipeline;
 mod resource;
 mod sheet;
 mod surface;
+mod tracing;
 
 pub use acceleration::AccelerationStructure;
 pub use ash::{self, vk};
@@ -46,6 +47,7 @@ pub use resource::{
 };
 pub use sheet::{Pen, Sheet};
 pub use surface::{Surface, Swapchain, SwapchainImage, SwapchainInfo};
+pub use tracing::{Hit, RayGroups, RayLimits, RayPipeline, RayTable};
 
 /// Functions looked up before any object is created. A missing one is reported
 /// as [`Error::MissingFunction`] instead of a panic at the first call.
@@ -157,9 +159,16 @@ pub mod required {
         c"vkCmdPipelineBarrier",
         c"vkCmdCopyImageToBuffer",
     ];
+    /// For addresses of buffers.
+    pub const ADDRESSES: &[&CStr] = &[c"vkGetBufferDeviceAddress"];
+    /// Added by `VK_KHR_ray_tracing_pipeline`.
+    pub const TRACING: &[&CStr] = &[
+        c"vkCreateRayTracingPipelinesKHR",
+        c"vkGetRayTracingShaderGroupHandlesKHR",
+        c"vkCmdTraceRaysKHR",
+    ];
     /// Added by `VK_KHR_acceleration_structure`.
     pub const ACCELERATION: &[&CStr] = &[
-        c"vkGetBufferDeviceAddress",
         c"vkCreateAccelerationStructureKHR",
         c"vkDestroyAccelerationStructureKHR",
         c"vkGetAccelerationStructureBuildSizesKHR",

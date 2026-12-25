@@ -262,7 +262,7 @@ impl Buffer {
             return Err(Error::Unsupported("empty buffer"));
         }
         let address = usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS);
-        if address && device.0.acceleration.is_none() {
+        if address && !device.0.addresses {
             return Err(Error::Unsupported("buffer address"));
         }
         let api = &device.0.raw;
@@ -374,7 +374,7 @@ impl Buffer {
     }
 
     /// Where the GPU finds the buffer. It must have been created with
-    /// `SHADER_DEVICE_ADDRESS`, on a device for acceleration structures.
+    /// `SHADER_DEVICE_ADDRESS`, on a device with `bufferDeviceAddress`.
     pub fn address(&self) -> Result<vk::DeviceAddress> {
         let wanted = vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
         if !self.0.usage.contains(wanted) {
