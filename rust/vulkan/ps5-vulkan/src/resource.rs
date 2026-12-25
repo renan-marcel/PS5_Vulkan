@@ -28,7 +28,7 @@ macro_rules! objects {
         }
     )*};
 }
-objects! { Buffer Image Sampler DescriptorLayout DescriptorSet PipelineLayout }
+objects! { Buffer Image ImagePart Sampler DescriptorLayout DescriptorSet PipelineLayout }
 
 /// Who writes and reads the memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,6 +372,21 @@ impl Image {
         from: Role,
         to: Role,
     ) {
+        unsafe { self.change_range(api, commands, self.range(), from, to) };
+    }
+
+    /// The same for a part of the image. The others keep their layouts.
+    ///
+    /// # Safety
+    /// As for [`change`](Self::change), with a range inside the image.
+    pub unsafe fn change_range(
+        &self,
+        api: &ash::Device,
+        commands: vk::CommandBuffer,
+        range: vk::ImageSubresourceRange,
+        from: Role,
+        to: Role,
+    ) {
         let barrier = vk::ImageMemoryBarrier::default()
             .image(self.raw())
             .old_layout(from.layout)
@@ -381,11 +396,123 @@ impl Image {
             .dst_access_mask(to.access)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .subresource_range(self.range());
+            .subresource_range(range);
         let none = vk::DependencyFlags::empty();
         unsafe {
             api.cmd_pipeline_barrier(commands, from.stages, to.stages, none, &[], &[], &[barrier])
         };
+    }
+}
+
+struct PartInner {
+    raw: vk::ImageView,
+    range: vk::ImageSubresourceRange,
+    /// Keeps the image, which must outlive its view.
+    image: Rc<ImageInner>,
+}
+
+impl Drop for PartInner {
+    fn drop(&mut self) {
+        self.image
+            .device
+            .release(|raw| unsafe { raw.destroy_image_view(self.raw, None) });
+    }
+}
+
+/// A view of some levels and layers of an [`Image`]. Keeps the image alive.
+pub struct ImagePart(Rc<PartInner>);
+
+impl ImagePart {
+    /// View one level of one layer.
+    pub fn new(image: &Image, level: u32, layer: u32) -> Result<Self> {
+        Self::with(
+            image,
+            vk::ImageSubresourceRange {
+                base_mip_level: level,
+                level_count: 1,
+                base_array_layer: layer,
+                layer_count: 1,
+                ..image.range()
+            },
+        )
+    }
+
+    /// View a range. More than one layer makes an array for the shaders. Every
+    /// count is exact: `REMAINING` is refused.
+    pub fn with(image: &Image, range: vk::ImageSubresourceRange) -> Result<Self> {
+        let inside = |base: u32, count: u32, all: u32| {
+            count > 0 && base.checked_add(count).is_some_and(|end| end <= all)
+        };
+        let ImageInfo {
+            levels,
+            aspect,
+            format,
+            ..
+        } = image.0.info;
+        if !inside(range.base_mip_level, range.level_count, levels)
+            || !inside(range.base_array_layer, range.layer_count, image.0.layers)
+        {
+            return Err(Error::Unsupported("image range"));
+        }
+        if range.aspect_mask.is_empty() || !aspect.contains(range.aspect_mask) {
+            return Err(Error::Unsupported("image aspect"));
+        }
+        let kind = match range.layer_count {
+            1 => vk::ImageViewType::TYPE_2D,
+            _ => vk::ImageViewType::TYPE_2D_ARRAY,
+        };
+        let info = vk::ImageViewCreateInfo::default()
+            .image(image.raw())
+            .view_type(kind)
+            .format(format)
+            .subresource_range(range);
+        let raw = unsafe { image.0.device.raw.create_image_view(&info, None) }
+            .named("vkCreateImageView")?;
+        Ok(Self(Rc::new(PartInner {
+            raw,
+            range,
+            image: image.0.clone(),
+        })))
+    }
+
+    /// The Vulkan handle. Valid while the part lives.
+    pub fn view(&self) -> vk::ImageView {
+        self.0.raw
+    }
+
+    /// Its levels and layers, for barriers and copies.
+    pub fn range(&self) -> vk::ImageSubresourceRange {
+        self.0.range
+    }
+
+    /// Size of its first level.
+    pub fn extent(&self) -> vk::Extent2D {
+        level_extent(self.0.image.info.extent, self.0.range.base_mip_level)
+    }
+
+    /// The same as [`Image::change`] for this part. The rest of the image keeps
+    /// its layouts.
+    ///
+    /// # Safety
+    /// As for [`Image::change`].
+    pub unsafe fn change(
+        &self,
+        api: &ash::Device,
+        commands: vk::CommandBuffer,
+        from: Role,
+        to: Role,
+    ) {
+        let image = Image(self.0.image.clone());
+        unsafe { image.change_range(api, commands, self.0.range, from, to) };
+    }
+}
+
+/// Size of a level of detail. Odd sizes lose their half.
+pub fn level_extent(extent: vk::Extent2D, level: u32) -> vk::Extent2D {
+    let half = |size: u32| size.checked_shr(level).unwrap_or(0).max(1);
+    vk::Extent2D {
+        width: half(extent.width),
+        height: half(extent.height),
     }
 }
 
@@ -585,22 +712,60 @@ pub enum Binding<'a> {
     Textures(&'a [(&'a Image, &'a Sampler)]),
     /// An image in `SHADER_READ_ONLY_OPTIMAL` that shaders read with any sampler.
     Image(&'a Image),
-    /// An image in `GENERAL` that shaders read and write. It has one level.
+    /// An image in `GENERAL` that shaders read and write. It has one level: see
+    /// [`StoragePart`](Self::StoragePart) for others.
     StorageImage(&'a Image),
+    /// A part of an image in `SHADER_READ_ONLY_OPTIMAL`, with its sampler. If the
+    /// image has a stencil, the part must have only one aspect.
+    TexturePart(&'a ImagePart, &'a Sampler),
+    /// One level of an image, in `GENERAL`, that shaders read and write.
+    StoragePart(&'a ImagePart),
     /// An array of samplers.
     Samplers(&'a [&'a Sampler]),
     /// Geometry for tracing rays.
     Scene(&'a AccelerationStructure),
 }
 
-impl Binding<'_> {
+/// A view for a descriptor, and what it belongs to.
+struct Shown<'a> {
+    view: vk::ImageView,
+    levels: u32,
+    image: &'a ImageInner,
+    held: Held,
+}
+
+impl<'a> From<&'a Image> for Shown<'a> {
+    fn from(image: &'a Image) -> Self {
+        Self {
+            view: image.view(),
+            levels: image.info().levels,
+            image: &image.0,
+            held: image.hold(),
+        }
+    }
+}
+
+impl<'a> From<&'a ImagePart> for Shown<'a> {
+    fn from(part: &'a ImagePart) -> Self {
+        Self {
+            view: part.view(),
+            levels: part.range().level_count,
+            image: &part.0.image,
+            held: part.hold(),
+        }
+    }
+}
+
+impl<'a> Binding<'a> {
     fn kind(&self) -> vk::DescriptorType {
         match self {
             Self::Uniform(_) => vk::DescriptorType::UNIFORM_BUFFER,
             Self::Storage(_) => vk::DescriptorType::STORAGE_BUFFER,
-            Self::Texture(..) | Self::Textures(_) => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            Self::Texture(..) | Self::Textures(_) | Self::TexturePart(..) => {
+                vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+            }
             Self::Image(_) => vk::DescriptorType::SAMPLED_IMAGE,
-            Self::StorageImage(_) => vk::DescriptorType::STORAGE_IMAGE,
+            Self::StorageImage(_) | Self::StoragePart(_) => vk::DescriptorType::STORAGE_IMAGE,
             Self::Samplers(_) => vk::DescriptorType::SAMPLER,
             Self::Scene(_) => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         }
@@ -618,7 +783,9 @@ impl Binding<'_> {
     /// How shaders find its images, and the usage that they need.
     fn role(&self) -> (vk::ImageLayout, vk::ImageUsageFlags) {
         match self {
-            Self::StorageImage(_) => (vk::ImageLayout::GENERAL, vk::ImageUsageFlags::STORAGE),
+            Self::StorageImage(_) | Self::StoragePart(_) => {
+                (vk::ImageLayout::GENERAL, vk::ImageUsageFlags::STORAGE)
+            }
             _ => (
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 vk::ImageUsageFlags::SAMPLED,
@@ -627,11 +794,18 @@ impl Binding<'_> {
     }
 
     /// The images and samplers in it.
-    fn images(&self) -> Vec<(Option<&Image>, Option<&Sampler>)> {
+    fn images(&self) -> Vec<(Option<Shown<'a>>, Option<&'a Sampler>)> {
         match *self {
-            Self::Texture(image, sampler) => Vec::from([(Some(image), Some(sampler))]),
-            Self::Textures(list) => list.iter().map(|&(i, s)| (Some(i), Some(s))).collect(),
-            Self::Image(image) | Self::StorageImage(image) => Vec::from([(Some(image), None)]),
+            Self::Texture(image, sampler) => Vec::from([(Some(image.into()), Some(sampler))]),
+            Self::Textures(list) => {
+                let both = |&(i, s): &(&'a Image, &'a Sampler)| (Some(i.into()), Some(s));
+                list.iter().map(both).collect()
+            }
+            Self::Image(image) | Self::StorageImage(image) => {
+                Vec::from([(Some(image.into()), None)])
+            }
+            Self::TexturePart(part, sampler) => Vec::from([(Some(part.into()), Some(sampler))]),
+            Self::StoragePart(part) => Vec::from([(Some(part.into()), None)]),
             Self::Samplers(list) => list.iter().map(|&s| (None, Some(s))).collect(),
             Self::Uniform(_) | Self::Storage(_) | Self::Scene(_) => Vec::new(),
         }
@@ -679,16 +853,15 @@ impl DescriptorSet {
                 _ => {
                     for (image, sampler) in binding.images() {
                         if let Some(image) = image {
-                            same(device, &image.0.device)?;
-                            if !image.info().usage.contains(binding.role().1) {
+                            same(device, &image.image.device)?;
+                            if !image.image.info.usage.contains(binding.role().1) {
                                 return Err(Error::Unsupported("image usage"));
                             }
-                            if matches!(binding, Binding::StorageImage(_))
-                                && image.info().levels != 1
-                            {
+                            let storage = binding.kind() == vk::DescriptorType::STORAGE_IMAGE;
+                            if storage && image.levels != 1 {
                                 return Err(Error::Unsupported("storage image levels"));
                             }
-                            used.push(image.hold());
+                            used.push(image.held);
                         }
                         if let Some(sampler) = sampler {
                             same(device, &sampler.0.device)?;
@@ -749,7 +922,7 @@ impl DescriptorSet {
                     let info: Vec<_> = (binding.images().into_iter())
                         .map(|(image, sampler)| vk::DescriptorImageInfo {
                             sampler: sampler.map_or(vk::Sampler::null(), |s| s.0.raw),
-                            image_view: image.map_or(vk::ImageView::null(), Image::view),
+                            image_view: image.map_or(vk::ImageView::null(), |i| i.view),
                             image_layout: layout,
                         })
                         .collect();

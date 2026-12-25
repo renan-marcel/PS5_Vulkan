@@ -4,7 +4,8 @@
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
     AccelerationStructure, Binding, Buffer, DescriptorLayout, DescriptorSet, Device, Error, Image,
-    ImageInfo, Instance, Output, Pipeline, PipelineLayout, Place, Role, Sampler, Slot, Stage, vk,
+    ImageInfo, ImagePart, Instance, Output, Pipeline, PipelineLayout, Place, Role, Sampler, Slot,
+    Stage, level_extent, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -210,6 +211,7 @@ fn every_failure_releases_everything() {
     fail_each(device, scene);
     fail_each(tracing_device, compute);
     fail_each(device, painting);
+    fail_each(device, parts);
 }
 
 fn fail_each(
@@ -245,6 +247,102 @@ fn fail_each(
         }
         clean();
     }
+}
+
+/// Three levels of the second layer. The first two are for shaders.
+fn parts(device: &Device) -> Result<(DescriptorSet, Pipeline), Error> {
+    let info = ImageInfo {
+        levels: 3,
+        ..CANVAS
+    };
+    let image = Image::array(device, &info, 4)?;
+    let parts = [0, 1, 2].map(|level| ImagePart::new(&image, level, 1));
+    let [first, second, third] = parts;
+    let (first, second, third) = (first?, second?, third?);
+    // The parts keep it.
+    drop(image);
+    let sampler = unsafe { Sampler::new(device, &vk::SamplerCreateInfo::default()) }?;
+    let stage = vk::ShaderStageFlags::COMPUTE;
+    let slots = [
+        Slot::new(0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, stage),
+        Slot::new(1, vk::DescriptorType::STORAGE_IMAGE, stage),
+    ];
+    let layout = DescriptorLayout::new(device, &slots)?;
+    let set = [
+        Binding::TexturePart(&first, &sampler),
+        Binding::StoragePart(&second),
+    ];
+    let set = DescriptorSet::new(&layout, &set)?;
+    let layout = PipelineLayout::new(device, &[&layout], &[])?;
+    let pipeline = unsafe { Pipeline::compute(&layout, &Stage::new(stage, &[1])) }?;
+    unsafe {
+        device.run(0, |api, commands| {
+            third.change(api, commands, Role::NEW, Role::COMPUTE_STORAGE);
+        })
+    }?;
+    Ok((set, pipeline))
+}
+
+#[test]
+fn image_parts_are_checked() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    let info = ImageInfo {
+        levels: 3,
+        ..CANVAS
+    };
+    let image = Image::array(&device, &info, 4).unwrap();
+    let whole = image.range();
+    let refused = |what| Some(Error::Unsupported(what));
+    let before = report().calls.len();
+    for (levels, layers) in [
+        ((3, 1), (0, 1)),
+        ((0, 4), (0, 1)),
+        ((0, 0), (0, 1)),
+        ((u32::MAX, 2), (0, 1)),
+        ((0, vk::REMAINING_MIP_LEVELS), (0, 1)),
+        ((0, 1), (4, 1)),
+        ((0, 1), (1, 4)),
+        ((0, 1), (0, 0)),
+    ] {
+        let range = vk::ImageSubresourceRange {
+            base_mip_level: levels.0,
+            level_count: levels.1,
+            base_array_layer: layers.0,
+            layer_count: layers.1,
+            ..whole
+        };
+        let result = ImagePart::with(&image, range).err();
+        assert_eq!(result, refused("image range"));
+    }
+    for aspect_mask in [vk::ImageAspectFlags::empty(), vk::ImageAspectFlags::DEPTH] {
+        let range = vk::ImageSubresourceRange {
+            aspect_mask,
+            ..whole
+        };
+        let result = ImagePart::with(&image, range).err();
+        assert_eq!(result, refused("image aspect"));
+    }
+    // None of them reached the driver.
+    assert_eq!(report().calls.len(), before);
+    let all = ImagePart::with(&image, whole).unwrap();
+    let last = ImagePart::new(&image, 2, 3).unwrap();
+    let size = |e: vk::Extent2D| (e.width, e.height);
+    assert_eq!((size(all.extent()), size(last.extent())), ((8, 4), (2, 1)));
+    let odd = vk::Extent2D {
+        width: 257,
+        height: 3,
+    };
+    let sizes = [0, 1, 2, 40].map(|level| size(level_extent(odd, level)));
+    assert_eq!(sizes, [(257, 3), (128, 1), (64, 1), (1, 1)]);
+    let layout = storage_layout(&device).unwrap();
+    let result = DescriptorSet::new(&layout, &[Binding::StoragePart(&all)]).err();
+    assert_eq!(result, refused("storage image levels"));
+    let set = DescriptorSet::new(&layout, &[Binding::StoragePart(&last)]).unwrap();
+    // The set keeps its part, which keeps the image.
+    drop((image, all, last));
+    assert!(report().live.contains(&"Image"));
+    drop((set, layout, device, instance));
+    clean();
 }
 
 #[test]
