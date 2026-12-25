@@ -3,9 +3,9 @@
 //! Buffers, images and descriptors, against the simulated driver.
 use mock_driver::{Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
-    AccelerationStructure, Binding, Block, Buffer, DescriptorLayout, DescriptorSet, DescriptorSets,
-    Device, Error, Image, ImageInfo, ImagePart, Instance, Object, Output, Pipeline, PipelineCache,
-    PipelineLayout, Place, Role, Sampler, Slot, Stage, level_extent, vk,
+    AccelerationStructure, Binding, Block, Buffer, Counters, DescriptorLayout, DescriptorSet,
+    DescriptorSets, Device, Error, Image, ImageInfo, ImagePart, Instance, Object, Output, Pipeline,
+    PipelineCache, PipelineLayout, Place, Role, Sampler, Slot, Stage, level_extent, vk,
 };
 
 const TEXTURE: ImageInfo = ImageInfo {
@@ -785,5 +785,31 @@ fn parts_of_uniform_buffers_are_checked() {
     );
     assert_eq!(more.max_push_descriptors, 0);
     drop((buffer, still, moved, pushed, device, instance));
+    clean();
+}
+
+#[test]
+fn counters_count_once_per_run() {
+    let (instance, device) = device(Plan::default()).unwrap();
+    type What = vk::QueryPipelineStatisticFlags;
+    let what = What::CLIPPING_INVOCATIONS | What::FRAGMENT_SHADER_INVOCATIONS;
+    let none = unsafe { Counters::new(&device, What::empty()) };
+    assert_eq!(none.err(), Some(Error::Unsupported("counters")));
+    let counters = unsafe { Counters::new(&device, what) }.unwrap();
+    let early = unsafe { counters.read() };
+    assert!(matches!(early, Err(Error::Vulkan { .. })), "{early:?}");
+    for _ in 0..2 {
+        let run = |api: &_, commands| unsafe {
+            counters.begin(api, commands);
+            counters.end(api, commands);
+        };
+        unsafe { device.run(0, run) }.unwrap();
+        assert_eq!(unsafe { counters.read() }.unwrap(), [1000, 1001]);
+    }
+    // Whoever uses them keeps them.
+    let held = counters.hold();
+    drop(counters);
+    assert!(report().live.contains(&"QueryPool"));
+    drop((held, device, instance));
     clean();
 }
