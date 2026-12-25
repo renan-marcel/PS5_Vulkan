@@ -80,6 +80,8 @@ struct State {
     views: BTreeMap<u64, u64>,
     targets: BTreeMap<u64, u64>,
     pictures: BTreeMap<u64, Picture>,
+    /// Primitives of each built structure, and whether it allows updates.
+    built: BTreeMap<u64, (u32, bool)>,
     ticks: u64,
     /// Length of each pool that was reset, and the queries written since.
     queries: BTreeMap<u64, (u32, u32)>,
@@ -1127,6 +1129,7 @@ unsafe extern "system" fn structure_sizes(
     unsafe {
         (*out).acceleration_structure_size = 512;
         (*out).build_scratch_size = 256;
+        (*out).update_scratch_size = 128;
     }
 }
 
@@ -1158,13 +1161,27 @@ unsafe extern "system" fn cmd_build_structures(
     _: vk::CommandBuffer,
     count: u32,
     infos: *const vk::AccelerationStructureBuildGeometryInfoKHR<'_>,
-    _: *const *const vk::AccelerationStructureBuildRangeInfoKHR,
+    ranges: *const *const vk::AccelerationStructureBuildRangeInfoKHR,
 ) {
     with(|s| {
-        for info in unsafe { std::slice::from_raw_parts(infos, count as usize) } {
+        for at in 0..count as usize {
+            let (info, range) = unsafe { (&*infos.add(at), &**ranges.add(at)) };
             let target = info.dst_acceleration_structure.as_raw();
             s.check("build", target, "AccelerationStructureKHR");
             s.used.push(target);
+            let scratch = unsafe { info.scratch_data.device_address };
+            if scratch == 0 || !scratch.is_multiple_of(ALIGNMENT) {
+                s.problem(format!("scratch memory at {scratch}"));
+            }
+            if info.mode == vk::BuildAccelerationStructureModeKHR::UPDATE {
+                let source = info.src_acceleration_structure.as_raw();
+                if s.built.get(&source) != Some(&(range.primitive_count, true)) {
+                    s.problem("update of a structure that does not match".into());
+                }
+            }
+            let updates = vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
+            let built = (range.primitive_count, info.flags.contains(updates));
+            s.built.insert(target, built);
         }
     });
 }

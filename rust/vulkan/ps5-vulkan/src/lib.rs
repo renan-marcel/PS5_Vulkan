@@ -29,7 +29,7 @@ mod sheet;
 mod surface;
 mod tracing;
 
-pub use acceleration::AccelerationStructure;
+pub use acceleration::{AccelerationStructure, BuildSizes, DynamicStructure, Rebuild};
 pub use ash::{self, vk};
 pub use cache::PipelineCache;
 pub use device::{Device, Memory};

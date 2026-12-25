@@ -1,10 +1,12 @@
 // Copyright (C) 2026 Mihawk-99
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lifetimes of the owned objects, against the simulated driver.
+use core::ffi::CStr;
 use mock_driver::{EXTENT, Plan, lookup, report, reset, resume};
 use ps5_vulkan::{
-    Contents, Device, Error, Frame, Framebuffer, ImageUse, ImageView, Instance, Output, Pending,
-    Pipeline, PipelineInfo, RenderPass, Sheet, Surface, Swapchain, SwapchainInfo, Timestamps, vk,
+    Contents, Device, DynamicStructure, Error, Frame, Framebuffer, ImageUse, ImageView, Instance,
+    Output, Pending, Pipeline, PipelineInfo, Rebuild, Recording, RenderPass, Sheet, Surface,
+    Swapchain, SwapchainInfo, Timestamps, ash::khr, vk,
 };
 
 struct Setup {
@@ -28,9 +30,15 @@ const INFO: SwapchainInfo = SwapchainInfo {
 };
 
 fn setup(plan: Plan) -> Setup {
+    setup_with(plan, &[])
+}
+
+fn setup_with(plan: Plan, extensions: &[&'static CStr]) -> Setup {
     reset(plan);
     let instance = unsafe { Instance::new(lookup, c"test", Output::Headless) }.unwrap();
-    let device = Device::new(&instance.physical_device().unwrap()).unwrap();
+    let gpu = instance.physical_device().unwrap();
+    let mut features = vk::PhysicalDeviceFeatures2::default();
+    let device = Device::with_features(&gpu, extensions, &mut features).unwrap();
     let surface = Surface::headless(&device).unwrap();
     let chain = Swapchain::new(&device, &surface, &INFO).unwrap();
     let pass = RenderPass::new(&chain, Contents::Clear).unwrap();
@@ -395,4 +403,178 @@ fn a_queue_without_time_has_no_clock() {
     });
     let none = Error::Unsupported("timestamps");
     assert_eq!(Timestamps::new(&s.device).err(), Some(none));
+}
+
+const TRACING: &[&CStr] = &[
+    khr::deferred_host_operations::NAME,
+    khr::acceleration_structure::NAME,
+];
+const FAST: vk::BuildAccelerationStructureFlagsKHR =
+    vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD;
+
+fn recording(s: &Setup) -> Recording {
+    let frame = Frame::new(&s.device, 4).unwrap();
+    let acquired = frame.acquire(&s.chain, 0).map_err(|f| f.error).unwrap();
+    acquired.begin().unwrap()
+}
+
+fn triangles(last: u32) -> vk::AccelerationStructureGeometryKHR<'static> {
+    let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+        .vertex_format(vk::Format::R32G32B32_SFLOAT)
+        .index_type(vk::IndexType::UINT32)
+        .max_vertex(last);
+    vk::AccelerationStructureGeometryKHR::default()
+        .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+        .geometry(vk::AccelerationStructureGeometryDataKHR { triangles })
+}
+
+fn instances() -> vk::AccelerationStructureGeometryKHR<'static> {
+    let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default();
+    vk::AccelerationStructureGeometryKHR::default()
+        .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+        .geometry(vk::AccelerationStructureGeometryDataKHR { instances })
+}
+
+/// A frame keeps the triangles of a scene until it is done, also when a later one
+/// builds the scene with others.
+#[test]
+fn a_scene_keeps_its_shapes_for_every_frame() {
+    let plan = Plan {
+        hang: true,
+        ..Plan::default()
+    };
+    let s = setup_with(plan, TRACING);
+    let scene = DynamicStructure::new(&s.device, FAST, instances(), 2).unwrap();
+    let shape = || DynamicStructure::new(&s.device, FAST, triangles(2), 1).unwrap();
+    let frames = [shape(), shape()].map(|shape| {
+        let mut frame = recording(&s);
+        let whole = Rebuild::Whole;
+        unsafe {
+            shape
+                .record(&mut frame, whole, triangles(2), 1, &[])
+                .unwrap();
+            let used = [shape.structure()];
+            scene
+                .record(&mut frame, whole, instances(), 1, &used)
+                .unwrap();
+        }
+        // The program itself has no shape any more.
+        frame.finish().unwrap().submit().unwrap()
+    });
+    let structures = || live("AccelerationStructureKHR");
+    assert_eq!(structures(), 3);
+    drop(scene);
+    // The frames still use everything.
+    assert_eq!(structures(), 3);
+    assert_eq!(report().problems, [""; 0]);
+    resume();
+    let [first, second] = frames;
+    // The first one is over, but the second keeps the shape that it replaced.
+    drop(first.wait(0).map_err(|f| f.error).unwrap());
+    assert_eq!(structures(), 3);
+    drop(second.wait(0).map_err(|f| f.error).unwrap());
+    assert_eq!(structures(), 0);
+    drop(s);
+    let r = report();
+    assert!(
+        r.live.is_empty() && r.problems.is_empty(),
+        "{:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn only_places_change_in_an_update() {
+    let s = setup_with(Plan::default(), TRACING);
+    let shape = DynamicStructure::new(&s.device, FAST, triangles(7), 12).unwrap();
+    let sizes = shape.sizes();
+    assert!(sizes.structure > 0 && sizes.build > 0 && sizes.update > 0);
+    let mut frame = recording(&s);
+    let refused = |what| Err(Error::Unsupported(what));
+    let other = refused("update of another geometry");
+    let wrong = refused("geometry of a rebuild");
+    let mut record =
+        |how, geometry, count| unsafe { shape.record(&mut frame, how, geometry, count, &[]) };
+    use Rebuild::{Update, Whole};
+    // There is nothing to update yet.
+    assert_eq!(record(Update, triangles(7), 12), other);
+    assert_eq!(record(Whole, triangles(7), 12), Ok(()));
+    assert_eq!(record(Update, triangles(7), 12), Ok(()));
+    assert_eq!(record(Update, triangles(7), 12), Ok(()));
+    // Another number of triangles or vertices needs a whole build.
+    assert_eq!(record(Update, triangles(7), 11), other);
+    assert_eq!(record(Update, triangles(6), 12), other);
+    assert_eq!(record(Whole, triangles(6), 11), Ok(()));
+    assert_eq!(record(Update, triangles(6), 11), Ok(()));
+    assert_eq!(record(Update, triangles(7), 12), other);
+    // There is no room for these, or they are something else.
+    assert_eq!(record(Whole, triangles(7), 13), wrong);
+    assert_eq!(record(Whole, triangles(8), 12), wrong);
+    assert_eq!(record(Whole, instances(), 1), wrong);
+    let mut words = triangles(7);
+    words.geometry.triangles.index_type = vk::IndexType::UINT16;
+    assert_eq!(record(Whole, words, 12), wrong);
+    let mut turned = triangles(7);
+    turned.geometry.triangles.transform_data.device_address = 16;
+    assert_eq!(record(Whole, turned, 12), wrong);
+    assert_eq!(
+        record(Whole, triangles(7).flags(vk::GeometryFlagsKHR::OPAQUE), 12),
+        wrong
+    );
+    // What was refused changed nothing.
+    assert_eq!(record(Update, triangles(6), 11), Ok(()));
+    drop(
+        frame
+            .finish()
+            .unwrap()
+            .submit()
+            .unwrap()
+            .wait(0)
+            .map_err(|f| f.error)
+            .unwrap(),
+    );
+    drop((shape, s));
+    let r = report();
+    assert!(
+        r.live.is_empty() && r.problems.is_empty(),
+        "{:?}",
+        r.problems
+    );
+}
+
+/// Every call that makes a structure or its scratch memory may fail.
+#[test]
+fn a_structure_without_memory_leaves_nothing_behind() {
+    let make = |fail: Option<usize>| {
+        reset(Plan {
+            fail: fail.map(|at| (at, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
+            ..Plan::default()
+        });
+        let instance = unsafe { Instance::new(lookup, c"test", Output::Headless) }?;
+        let gpu = instance.physical_device()?;
+        let mut features = vk::PhysicalDeviceFeatures2::default();
+        let device = Device::with_features(&gpu, TRACING, &mut features)?;
+        let start = report().calls.len();
+        DynamicStructure::new(&device, FAST, triangles(2), 1)?;
+        Ok::<_, Error>(start)
+    };
+    let start = make(None).unwrap();
+    let calls = report().calls;
+    // The scratch memory and the structure have a buffer each.
+    let buffers = calls[start..].iter().filter(|c| **c == "vkCreateBuffer");
+    assert_eq!(buffers.count(), 2, "{:?}", &calls[start..]);
+    for (at, name) in calls.iter().enumerate().skip(start) {
+        assert!(make(Some(at)).is_err(), "{name}");
+        let r = report();
+        assert!(
+            r.live.is_empty() && r.problems.is_empty(),
+            "{:?}",
+            r.problems
+        );
+    }
+    // Without the extension there is nothing to ask.
+    let s = setup(Plan::default());
+    let result = DynamicStructure::new(&s.device, FAST, triangles(2), 1);
+    let missing = Error::Unsupported("acceleration structures");
+    assert_eq!(result.err(), Some(missing));
 }
