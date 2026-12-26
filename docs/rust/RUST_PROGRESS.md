@@ -505,3 +505,11 @@ Da revisão `dc8b58f`:
 | PPSA99042 | comum | `d713a7b019642d2ddd05e2878e1ca9cc380e97cafa1538cbaf3cf720c57a8fed` | `c48c00f0d61fdf21182c8505920b97674d3a7e4941225ca4514b017c651b1e70` |
 | PPSA99044 | carga | `0091f08aef93b79a0bdd19297595cda37661dbd756bc88d1dc1acacacd6e85cb` | `a52ef322b6a9e18bd1817611b6d0bba4a24f3891280f5ad0819db45efca74f30` |
 | PPSA99042 | carga | `87c2e51a85d12da651b06beaf0a8c9150b4c5e4be350d52e58063686a686b4c1` | `89f71dcdeece4a0c9b1db323c0463f0140c7456aa714b80972bec08b40ddb8f9` |
+
+## 2026-12-26 — SDK C v1.7.2
+
+Os scripts passam a usar e a conferir a tag v1.7.2 (fc91ce9) no lugar da v1.7.1.
+No código do SDK, só `crt/kernel.c` mudou: três firmwares a mais (14.23, 14.40 e
+14.42) na tabela de endereços do kernel. Essa tabela pertence à partida dos
+payloads. Os títulos partem por `tooling/native/app_crt.cpp` e não a ligam.
+O manifesto da v1.7.1 fica como referência da validação anterior.
